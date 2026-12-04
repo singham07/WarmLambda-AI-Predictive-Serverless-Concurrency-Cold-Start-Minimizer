@@ -2,7 +2,7 @@
 
 This document describes the validation methodology, deterministic testing principles, and automated test cases that ensure simulator correctness.
 
-All 277 test cases in the test suite run with:
+All 268 test cases in the test suite run with:
 
 ```bash
 pytest
