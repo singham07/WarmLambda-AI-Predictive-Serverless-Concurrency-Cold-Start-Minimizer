@@ -43,7 +43,7 @@ POLICY_SPECS = [
 METRIC_NAMES = (
     "cold_start_count", "cold_start_rate", "burst_cold_starts",
     "burst_p99_latency_s", "slo_violation_rate", "burst_ready_ratio",
-    "total_cost", "utilization",
+    "utilization",
 )
 
 
@@ -67,7 +67,6 @@ def _run(
         cfg=cfg,
         fixed_n=fixed_n,
         headroom=headroom,
-        warm_budget=None,
         model=model or "ewma",
         seasonal_period_s=SCENARIO_PERIODS.get(scenario),
     )
@@ -116,71 +115,19 @@ def _write_summary(rows: list[dict[str, Any]]) -> str:
             for policy in dict.fromkeys(row["policy"] for row in scenario_rows)
         }
         burst_means = {policy: _mean_std(items, "burst_cold_starts")[0] for policy, items in grouped.items()}
-        costs = {policy: _mean_std(items, "total_cost")[0] for policy, items in grouped.items()}
         winner = min(burst_means, key=burst_means.get)
-        baseline_cost = costs["no_warming"]
-        fixed_cost = costs["fixed_10"]
-        full_policy = "wl_full_seasonal"
-        avoided = burst_means["fixed_10"] - burst_means[full_policy]
-        cost_per_avoided = (costs[full_policy] - fixed_cost) / avoided if avoided > 0 else float("nan")
         lines.extend([
             "",
             "### Findings",
             f"- Fewest burst cold starts: **{winner}** ({burst_means[winner]:.2f} mean).",
-            f"- Cost difference versus no_warming: {costs[winner] - baseline_cost:.2f} units.",
-            f"- Cost per avoided burst cold start for {full_policy} versus fixed_10: "
-            f"{cost_per_avoided:.2f} units." if not math.isnan(cost_per_avoided)
-            else f"- Cost per avoided burst cold start for {full_policy} versus fixed_10: not applicable.",
         ])
         full = burst_means.get("wl_full_seasonal", float("inf"))
-        if full >= burst_means["no_warming"] or costs.get("wl_full_seasonal", float("inf")) > baseline_cost * 1.25:
-            lines.append("- wl_full does not beat no_warming on burst cold starts at comparable cost.")
+        if full >= burst_means["no_warming"]:
+            lines.append("- wl_full does not beat no_warming on burst cold starts.")
         else:
-            lines.append("- wl_full beats no_warming on burst cold starts at comparable cost.")
+            lines.append("- wl_full beats no_warming on burst cold starts.")
         lines.append("")
     return "\n".join(lines)
-
-
-def _pareto(rows: list[dict[str, Any]], scenario: str) -> None:
-    import matplotlib.pyplot as plt
-
-    settings = [0.0, 0.25, 0.5, 1.0, 2.0]
-    for setting in settings:
-        values = [_run(scenario, seed, f"wl_full_seasonal_h{setting}", "wl_full", None, "seasonal", setting)
-                  for seed in SEEDS]
-        rows.append({
-            "scenario": scenario, "policy": "wl_full_seasonal",
-            "setting": setting,
-            "mean_total_cost": _mean_std(values, "total_cost")[0],
-            "mean_cold_starts": _mean_std(values, "cold_start_count")[0],
-            "mean_burst_p99_latency_s": _mean_std(values, "burst_p99_latency_s")[0],
-        })
-    for setting in [0, 1, 2, 5, 10, 20]:
-        values = [_run(scenario, seed, f"fixed_{setting}", "fixed", setting, None)
-                  for seed in SEEDS]
-        rows.append({
-            "scenario": scenario, "policy": "fixed",
-            "setting": setting,
-            "mean_total_cost": _mean_std(values, "total_cost")[0],
-            "mean_cold_starts": _mean_std(values, "cold_start_count")[0],
-            "mean_burst_p99_latency_s": _mean_std(values, "burst_p99_latency_s")[0],
-        })
-
-    figure_rows = [row for row in rows if row["scenario"] == scenario]
-    for family, color in (("wl_full_seasonal", "#f0a23b"), ("fixed", "#4cb5d6")):
-        points = [row for row in figure_rows if row["policy"] == family]
-        points.sort(key=lambda row: row["mean_total_cost"])
-        plt.plot([row["mean_total_cost"] for row in points],
-                 [row["mean_cold_starts"] for row in points],
-                 marker="o", label=family, color=color)
-    plt.xlabel("Mean total cost")
-    plt.ylabel("Mean cold starts")
-    plt.title(f"Pareto sweep: {scenario}")
-    plt.legend()
-    plt.tight_layout()
-    (RESULTS / "figures").mkdir(parents=True, exist_ok=True)
-    plt.savefig(RESULTS / "figures" / f"pareto_{scenario}.png", dpi=150)
-    plt.close()
 
 
 def main() -> None:
@@ -199,16 +146,6 @@ def main() -> None:
         writer.writerows(rows)
     summary = _write_summary(rows)
     (RESULTS / "realistic_summary.md").write_text(summary + "\n", encoding="utf-8")
-    pareto_rows: list[dict[str, Any]] = []
-    for scenario in SCENARIO_PERIODS:
-        _pareto(pareto_rows, scenario)
-    with open(RESULTS / "pareto.csv", "w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=[
-            "scenario", "policy", "setting", "mean_total_cost",
-            "mean_cold_starts", "mean_burst_p99_latency_s",
-        ])
-        writer.writeheader()
-        writer.writerows(pareto_rows)
     findings = "\n".join(line for line in summary.splitlines() if line.startswith("- "))
     print("Findings")
     print(findings)

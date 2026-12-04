@@ -30,8 +30,6 @@ def _cfg(**overrides) -> SimConfig:
         concurrency_per_instance=1,
         queue_timeout_s=10.0,
         decision_interval_s=20.0,
-        warm_cost_weight=1.0,
-        busy_cost_weight=1.0,
     )
     defaults.update(overrides)
     return SimConfig(**defaults)
@@ -69,7 +67,7 @@ class TestKnownMetrics:
 
     @pytest.fixture()
     def result_and_cfg(self) -> tuple[SimResult, SimConfig]:
-        cfg = _cfg(warm_cost_weight=2.0, busy_cost_weight=1.5)
+        cfg = _cfg()
         # Request 0: cold, arrival=0, start=1.0, finish=1.5 â†’ latency=1.5
         # Request 1: warm, arrival=5, start=5.0, finish=5.5 â†’ latency=0.5
         # Request 2: cold, arrival=10, start=11.0, finish=12.0 â†’ latency=2.0
@@ -147,16 +145,10 @@ class TestKnownMetrics:
         assert m["idle_warm_instance_seconds"] == 20.0
         assert m["init_instance_seconds"] == 5.0
 
-    def test_total_cost(self, result_and_cfg: tuple[SimResult, SimConfig]) -> None:
-        result, cfg = result_and_cfg
-        m = compute_metrics(result, cfg)
-        # 10 * 1.5 + (20 + 5) * 2.0 = 15 + 50 = 65
-        assert math.isclose(m["total_cost"], 65.0, abs_tol=1e-9)
-
     def test_utilization(self, result_and_cfg: tuple[SimResult, SimConfig]) -> None:
         result, cfg = result_and_cfg
         m = compute_metrics(result, cfg)
-        # 10 / (10 + 20 + 5) = 10/35 â‰ˆ 0.2857
+        # 10 / (10 + 20 + 5) = 10/35 ≈ 0.2857
         assert math.isclose(m["utilization"], 10.0 / 35.0, abs_tol=1e-9)
 
     def test_all_keys_present(self, result_and_cfg: tuple[SimResult, SimConfig]) -> None:
@@ -167,7 +159,7 @@ class TestKnownMetrics:
             "cold_start_count", "cold_start_rate",
             "mean_latency_s", "p50_latency_s", "p95_latency_s", "p99_latency_s",
             "busy_instance_seconds", "idle_warm_instance_seconds",
-            "init_instance_seconds", "total_cost", "utilization",
+            "init_instance_seconds", "utilization",
         }
         assert set(m.keys()) == expected_keys
 
@@ -207,9 +199,6 @@ class TestEmptyResult:
         assert math.isnan(metrics["p50_latency_s"])
         assert math.isnan(metrics["p95_latency_s"])
         assert math.isnan(metrics["p99_latency_s"])
-
-    def test_cost_zero(self, metrics: dict) -> None:
-        assert metrics["total_cost"] == 0.0
 
     def test_utilization_nan(self, metrics: dict) -> None:
         assert math.isnan(metrics["utilization"])
@@ -261,12 +250,8 @@ class TestAllDropped:
         assert math.isnan(metrics["p99_latency_s"])
 
     def test_utilization_zero(self, metrics: dict) -> None:
-        # busy=0, total=8 â†’ utilization=0
+        # busy=0, total=8 -> utilization=0
         assert math.isclose(metrics["utilization"], 0.0, abs_tol=1e-9)
-
-    def test_total_cost(self, metrics: dict) -> None:
-        # 0*1 + (5+3)*1 = 8
-        assert math.isclose(metrics["total_cost"], 8.0, abs_tol=1e-9)
 
 
 # ---------------------------------------------------------------------------
@@ -325,7 +310,6 @@ class TestIntegrationModerate:
         assert m["p50_latency_s"] > 0.0
         assert m["p95_latency_s"] >= m["p50_latency_s"]
         assert m["p99_latency_s"] >= m["p95_latency_s"]
-        assert m["total_cost"] > 0.0
 
         # Print for visual inspection
         print("\n  Metrics for moderate / NoWarming / seed=42:")

@@ -18,7 +18,7 @@ class NoWarming(Policy):
 
     The simulator will never create proactive instances, and idle instances
     expire after ``cfg.idle_timeout_s`` with no protection.  This maximises
-    cold-start count while minimising idle-instance cost.
+    cold-start count while minimising idle warm instance time.
     """
 
     name = "no_warming"

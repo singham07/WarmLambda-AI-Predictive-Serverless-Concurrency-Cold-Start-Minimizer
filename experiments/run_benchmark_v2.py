@@ -49,8 +49,6 @@ RESULTS_DIR = ROOT / "results"
 DEFAULT_CSV = RESULTS_DIR / "benchmark_v2.csv"
 DEFAULT_FIGURE = RESULTS_DIR / "benchmark_v2_outcomes.png"
 DEFAULT_SUMMARY = RESULTS_DIR / "summary_v2.md"
-DEFAULT_PARETO_COLD_FIGURE = RESULTS_DIR / "benchmark_v2_pareto_cold_starts.png"
-DEFAULT_PARETO_P99_FIGURE = RESULTS_DIR / "benchmark_v2_pareto_p99.png"
 DEFAULT_MANIFEST = ROOT / "models" / "training" / "selected_functions.json"
 
 INIT_TIMES = (0.3, 1.0, 3.0, 5.0)
@@ -58,7 +56,6 @@ IDLE_TIMEOUTS = (5.0, 10.0, 30.0)
 DECISION_INTERVALS = (5.0, 10.0, 20.0)
 EPSILONS = (0.01, 0.05, 0.1)
 HEADROOMS = (0.25, 0.5, 1.0)
-WARM_COST_WEIGHTS = (0.25, 0.5, 1.0)
 BASELINES = (
     "no_warming",
     "fixed_5",
@@ -79,7 +76,6 @@ METRIC_OBJECTIVES: dict[str, tuple[str, str]] = {
     "burst_cold_starts": ("burst cold starts", "lower"),
     "slo_violation_rate": ("SLO violation rate", "lower"),
     "dropped_rate": ("drop rate", "lower"),
-    "total_cost": ("total cost", "lower"),
     "utilization": ("utilization", "higher"),
 }
 
@@ -94,7 +90,6 @@ class SweepCase:
     decision_interval_s: float
     epsilon: float
     headroom: float
-    warm_cost_weight: float
 
 
 @dataclass(frozen=True)
@@ -134,7 +129,6 @@ def build_sweep_cases() -> list[SweepCase]:
         decision_interval_s: float = 10.0,
         epsilon: float = 0.05,
         headroom: float = 0.5,
-        warm_cost_weight: float = 1.0,
     ) -> None:
         cases.append(SweepCase(
             case_id=f"case_{len(cases) + 1:03d}",
@@ -145,7 +139,6 @@ def build_sweep_cases() -> list[SweepCase]:
             decision_interval_s=decision_interval_s,
             epsilon=epsilon,
             headroom=headroom,
-            warm_cost_weight=warm_cost_weight,
         ))
 
     for init_time_s in INIT_TIMES:
@@ -162,8 +155,6 @@ def build_sweep_cases() -> list[SweepCase]:
         add("epsilon", f"{value:g}", epsilon=value)
     for value in HEADROOMS:
         add("headroom", f"{value:g}", headroom=value)
-    for value in WARM_COST_WEIGHTS:
-        add("warm_cost_weight", f"{value:g}", warm_cost_weight=value)
     return cases
 
 
@@ -328,21 +319,7 @@ def _make_config(workload: BenchmarkWorkload, case: SweepCase) -> SimConfig:
         idle_timeout_s=case.idle_timeout_s,
         decision_interval_s=case.decision_interval_s,
         mean_exec_s=workload.mean_exec_s,
-        warm_cost_weight=case.warm_cost_weight,
-        busy_cost_weight=1.0,
     )
-
-
-def _cost_for_mode(metrics: dict[str, Any], cost_mode: str, ratio: float) -> float:
-    if cost_mode == "dimensionless":
-        return float(metrics["total_cost"])
-    if cost_mode == "aws-like-assumed":
-        return (
-            float(metrics["busy_instance_seconds"])
-            + ratio * float(metrics["idle_warm_instance_seconds"])
-            + float(metrics["init_instance_seconds"])
-        )
-    raise ValueError(f"Unknown cost mode: {cost_mode}")
 
 
 def _finite_number(value: Any) -> bool:
@@ -371,7 +348,6 @@ def _run_policy(
     trace: list[Request],
     cfg: SimConfig,
     case: SweepCase,
-    cost_mode: str,
     slo_s: float,
 ) -> tuple[dict[str, Any], SimResult]:
     policy_type = "fixed" if policy_name == "fixed_5" else policy_name
@@ -387,7 +363,6 @@ def _run_policy(
     result = simulate(trace, policy, cfg)
     metrics = compute_metrics(result, cfg)
     metrics.update(compute_burst_metrics(result, cfg, slo_s=slo_s))
-    metrics["total_cost"] = _cost_for_mode(metrics, cost_mode, case.warm_cost_weight)
     return metrics, result
 
 
@@ -395,16 +370,10 @@ def run_case(
     workload: BenchmarkWorkload,
     case: SweepCase,
     seed: int,
-    cost_mode: str = "dimensionless",
     slo_s: float = 0.5,
 ) -> list[dict[str, Any]]:
     """Run baselines and applicable WarmLambda candidates on one trace/config."""
     cfg = _make_config(workload, case)
-    cost_label = "AWS-like (ASSUMED)" if cost_mode == "aws-like-assumed" else "dimensionless"
-    cost_units = (
-        "assumed busy-equivalent instance-seconds (not dollars)"
-        if cost_mode == "aws-like-assumed" else "dimensionless instance-cost units"
-    )
     common = {
         "workload_id": workload.workload_id,
         "workload_type": workload.workload_type,
@@ -422,12 +391,6 @@ def run_case(
         "decision_interval_s": case.decision_interval_s,
         "epsilon": case.epsilon,
         "headroom": case.headroom,
-        "warm_cost_weight": case.warm_cost_weight,
-        "idle_to_busy_cost_ratio": (
-            case.warm_cost_weight if cost_mode == "aws-like-assumed" else ""
-        ),
-        "cost_mode": cost_label,
-        "cost_units": cost_units,
         "slo_threshold_s": slo_s,
     }
 
@@ -439,7 +402,7 @@ def run_case(
     records: dict[str, dict[str, Any]] = {}
     for policy_name in policy_names:
         metrics, _ = _run_policy(
-            policy_name, workload.trace, cfg, case, cost_mode, slo_s
+            policy_name, workload.trace, cfg, case, slo_s
         )
         records[policy_name] = {**common, "policy": policy_name, **metrics}
 
@@ -497,23 +460,6 @@ def run_case(
         record["cold_starts_per_extra_instance_second_status"] = (
             efficiency_status or "ok"
         )
-        for baseline in BASELINES:
-            baseline_cost = records[baseline].get("total_cost")
-            policy_cost = record.get("total_cost")
-            if (
-                _finite_number(policy_cost)
-                and _finite_number(baseline_cost)
-                and float(baseline_cost) != 0.0
-            ):
-                record[f"cost_ratio_vs_{baseline}"] = (
-                    float(policy_cost) / float(baseline_cost)
-                )
-                record[f"cost_ratio_vs_{baseline}_status"] = "ok"
-            else:
-                record[f"cost_ratio_vs_{baseline}"] = None
-                record[f"cost_ratio_vs_{baseline}_status"] = (
-                    "undefined: baseline cost is zero or unavailable"
-                )
 
     for policy_name in CANDIDATES:
         if policy_name not in records:
@@ -645,8 +591,7 @@ def write_outcome_figure(rows: list[dict[str, Any]], output_path: Path) -> None:
     figure.suptitle(
         "WarmLambda vs best registered baseline, including Oracle "
         "(descriptive point outcomes; not significance tests)\n"
-        f"(1% relative tie band; lower is better except utilization)\n"
-        f"Cost mode: {candidates[0]['cost_mode']}",
+        "(1% relative tie band; lower is better except utilization)",
         fontsize=12,
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -658,7 +603,6 @@ def run_benchmark(
     workloads: list[BenchmarkWorkload],
     cases: list[SweepCase],
     seed: int,
-    cost_mode: str,
     slo_s: float,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
@@ -666,7 +610,7 @@ def run_benchmark(
     completed = 0
     for workload in workloads:
         for case in cases:
-            rows.extend(run_case(workload, case, seed, cost_mode, slo_s))
+            rows.extend(run_case(workload, case, seed, slo_s))
             completed += 1
             print(
                 f"[benchmark_v2] {completed}/{total}: "
@@ -680,12 +624,11 @@ def _run_seed_benchmark(
     seed: int,
     real_specs: list[RealWorkloadSpec],
     cases: list[SweepCase],
-    cost_mode: str,
     slo_s: float,
 ) -> list[dict[str, Any]]:
     workloads = load_synthetic_workloads(seed)
     workloads.extend(generate_real_workloads(real_specs, seed))
-    return run_benchmark(workloads, cases, seed, cost_mode, slo_s)
+    return run_benchmark(workloads, cases, seed, slo_s)
 
 
 def main() -> int:
@@ -701,25 +644,10 @@ def main() -> int:
         default=min(4, os.cpu_count() or 1),
         help="Parallel seed workers; completed seeds are checkpointed to a partial CSV.",
     )
-    parser.add_argument(
-        "--cost-mode",
-        choices=("dimensionless", "aws-like-assumed"),
-        default="dimensionless",
-    )
     parser.add_argument("--slo-s", type=float, default=0.5)
     parser.add_argument("--output", type=Path, default=DEFAULT_CSV)
     parser.add_argument("--figure", type=Path, default=DEFAULT_FIGURE)
     parser.add_argument("--summary", type=Path, default=DEFAULT_SUMMARY)
-    parser.add_argument(
-        "--pareto-cold-start-figure",
-        type=Path,
-        default=DEFAULT_PARETO_COLD_FIGURE,
-    )
-    parser.add_argument(
-        "--pareto-p99-figure",
-        type=Path,
-        default=DEFAULT_PARETO_P99_FIGURE,
-    )
     parser.add_argument(
         "--bootstrap-resamples",
         type=int,
@@ -768,7 +696,6 @@ def main() -> int:
                 seed,
                 real_specs,
                 cases,
-                args.cost_mode,
                 args.slo_s,
             )
             for seed in args.seeds
@@ -790,18 +717,12 @@ def main() -> int:
     generate_benchmark_v2_reports(
         rows,
         summary_path=args.summary,
-        cold_starts_path=args.pareto_cold_start_figure,
-        p99_path=args.pareto_p99_figure,
         n_resamples=args.bootstrap_resamples,
         bootstrap_seed=args.bootstrap_seed,
     )
     print(f"Wrote {len(rows)} rows to {args.output}")
     print(f"Wrote win/tie/loss figure to {args.figure}")
     print(f"Wrote statistical summary to {args.summary}")
-    print(
-        "Wrote Pareto figures to "
-        f"{args.pareto_cold_start_figure} and {args.pareto_p99_figure}"
-    )
     return 0
 
 

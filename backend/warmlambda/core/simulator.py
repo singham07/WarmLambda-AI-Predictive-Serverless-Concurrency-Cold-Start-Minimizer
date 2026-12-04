@@ -122,10 +122,8 @@ class IntervalRecord:
     avg_latency_s: Optional[float] = None
     p95_latency_s: Optional[float] = None
     dropped_requests: int = 0
-    interval_cost: float = 0.0
     shortfall: int = 0
     forecast_rate: Optional[float] = None
-    budget_clamped: bool = False
 
 
 @dataclass
@@ -209,11 +207,6 @@ def simulate(
     on_demand_created_instances = 0
 
     intervals: list[IntervalRecord] = []
-    interval_costs = {
-        "busy": [0.0] * int(math.ceil(cfg.duration_s / decision_dt)),
-        "idle": [0.0] * int(math.ceil(cfg.duration_s / decision_dt)),
-        "init": [0.0] * int(math.ceil(cfg.duration_s / decision_dt)),
-    }
 
     # ----- helper: count alive instances -----
     def _count_by_state(st: _InstanceState) -> int:
@@ -245,34 +238,14 @@ def simulate(
             start = inst_busy_enter.pop(iid)
             duration = max(0.0, min(now, cfg.duration_s) - start)
             total_busy_s += duration
-            _account_interval("busy", start, now)
         if iid in inst_idle_enter:
             start = inst_idle_enter.pop(iid)
             duration = max(0.0, min(now, cfg.duration_s) - start)
             total_idle_s += duration
-            _account_interval("idle", start, now)
         if iid in inst_init_enter:
             start = inst_init_enter.pop(iid)
             duration = max(0.0, min(now, cfg.duration_s) - start)
             total_init_s += duration
-            _account_interval("init", start, now)
-
-    def _account_interval(kind: str, start: float, end: float) -> None:
-        """Attribute an instance-state segment to each overlapping interval."""
-        clipped_start = max(0.0, start)
-        clipped_end = min(cfg.duration_s, end)
-        if clipped_end <= clipped_start:
-            return
-        first = int(clipped_start / decision_dt)
-        last = min(len(interval_costs[kind]) - 1, int((clipped_end - 1e-12) / decision_dt))
-        if first == last:
-            interval_costs[kind][first] += clipped_end - clipped_start
-            return
-        for index in range(first, last + 1):
-            overlap_start = max(clipped_start, index * decision_dt)
-            overlap_end = min(clipped_end, (index + 1) * decision_dt)
-            if overlap_end > overlap_start:
-                interval_costs[kind][index] += overlap_end - overlap_start
 
     # ----- helper: set instance state and record entry time -----
     def _set_state(inst: _Instance, new_state: _InstanceState, now: float) -> None:
@@ -592,7 +565,6 @@ def simulate(
                     max(0, n_completed - 1)
                 ),
                 forecast_rate=getattr(policy, "last_forecast_rate", None),
-                budget_clamped=getattr(policy, "last_budget_clamped", False),
             ))
 
             # If target exceeds current total instances, create new ones
@@ -634,7 +606,6 @@ def simulate(
     interval_records = _complete_interval_records(
         intervals,
         request_records,
-        interval_costs,
         cfg,
     )
 
@@ -652,10 +623,9 @@ def simulate(
 def _complete_interval_records(
     intervals: list[IntervalRecord],
     requests: list[RequestRecord],
-    interval_costs: dict[str, list[float]],
     cfg: SimConfig,
 ) -> list[IntervalRecord]:
-    """Add request outcomes and exact state cost to each decision interval."""
+    """Add request outcomes to each decision interval."""
     n_intervals = int(math.ceil(cfg.duration_s / cfg.decision_interval_s))
     snapshots = {int(round(record.t / cfg.decision_interval_s)): record for record in intervals}
     requests_by_interval: list[list[RequestRecord]] = [
@@ -677,7 +647,6 @@ def _complete_interval_records(
         target = snapshot.target if snapshot else 0
         ready = snapshot.ready if snapshot else 0
         forecast = snapshot.forecast_rate if snapshot else None
-        budget_clamped = snapshot.budget_clamped if snapshot else False
         in_interval = requests_by_interval[index]
         latencies = [
             request.latency_s for request in in_interval
@@ -687,11 +656,6 @@ def _complete_interval_records(
         needed = math.ceil(
             observed / (end - start) * cfg.mean_exec_s
         ) if observed else 0
-        cost = (
-            interval_costs["busy"][index] * cfg.busy_cost_weight
-            + (interval_costs["idle"][index] + interval_costs["init"][index])
-            * cfg.warm_cost_weight
-        )
         completed.append(IntervalRecord(
             t=start,
             target=target,
@@ -710,9 +674,7 @@ def _complete_interval_records(
             avg_latency_s=float(sum(latencies) / len(latencies)) if latencies else None,
             p95_latency_s=float(np.percentile(latencies, 95)) if latencies else None,
             dropped_requests=sum(1 for request in in_interval if request.dropped),
-            interval_cost=cost,
             shortfall=max(0, needed - ready),
             forecast_rate=forecast,
-            budget_clamped=budget_clamped,
         ))
     return completed

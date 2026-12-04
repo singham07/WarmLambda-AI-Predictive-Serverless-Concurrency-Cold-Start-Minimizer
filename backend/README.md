@@ -5,8 +5,8 @@ for WarmLambda AI. It generates reproducible synthetic request traces, runs
 warm-capacity policies against those traces, and returns simulation metrics and
 capacity-plan data to the dashboard.
 
-Results and costs are simulated estimates under the configured assumptions.
-They are not real AWS measurements, billing invoices, or production guarantees.
+Results are simulated estimates under the configured assumptions.
+They are not real AWS measurements or production guarantees.
 
 ## Requirements
 
@@ -106,8 +106,6 @@ generated trace across all requested policies to keep the comparison consistent.
   reproducible for a given scenario and configuration.
 - The engine models cold starts, warm idle instances, active execution,
   concurrency limits, queue timeouts, and idle instance eviction.
-- Cost values use dimensionless simulation weights; they are not cloud provider
-  prices.
 
 The scenario registry includes `moderate`, `high_load`, `extreme`, `periodic`,
 `scheduled_bursts`, and `daily_cycle`.

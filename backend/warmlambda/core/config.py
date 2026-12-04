@@ -3,8 +3,7 @@ warmlambda.core.config
 ======================
 Simulation configuration dataclass for WarmLambda AI.
 
-All time values are in **seconds**; cost weights are dimensionless simulation
-units (not real money).  The dataclass is *frozen* so that a ``SimConfig``
+All time values are in **seconds**.  The dataclass is *frozen* so that a ``SimConfig``
 object can be safely shared across threads and used as a dict key.
 
 Example
@@ -64,14 +63,6 @@ class SimConfig:
         Interval in **seconds** between successive policy decision ticks
         (e.g. how often a keep-alive policy re-evaluates which instances to
         keep warm).  Must be > 0.  Default: ``20``.
-    warm_cost_weight : float
-        Dimensionless cost multiplier applied per idle-second an instance
-        spends in the *warm* (idle) state.  Higher values penalise keeping
-        many instances warm.  Must be > 0.  Default: ``1.0``.
-    busy_cost_weight : float
-        Dimensionless cost multiplier applied per busy-second an instance
-        spends executing an invocation.  Typically left at ``1.0`` as a
-        baseline reference cost.  Must be > 0.  Default: ``1.0``.
     """
 
     # ------------------------------------------------------------------ #
@@ -120,15 +111,6 @@ class SimConfig:
     decision_interval_s: float = 20.0
     """Seconds between policy decision ticks."""
 
-    # ------------------------------------------------------------------ #
-    # Cost model                                                           #
-    # ------------------------------------------------------------------ #
-    warm_cost_weight: float = 1.0
-    """Cost multiplier per idle-second (warm state)."""
-
-    busy_cost_weight: float = 1.0
-    """Cost multiplier per busy-second (executing state)."""
-
     lead_time_s: float | None = None
     """Provisioning horizon; defaults to init_time_s + decision_interval_s."""
 
@@ -152,8 +134,6 @@ class SimConfig:
             "concurrency_per_instance": self.concurrency_per_instance,
             "queue_timeout_s": self.queue_timeout_s,
             "decision_interval_s": self.decision_interval_s,
-            "warm_cost_weight": self.warm_cost_weight,
-            "busy_cost_weight": self.busy_cost_weight,
         }
         for name, value in positive_fields.items():
             if not math.isfinite(value) or value <= 0:

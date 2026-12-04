@@ -66,7 +66,6 @@ class WarmLambdaHybridPolicy(Policy):
         mode: str,
         cfg: SimConfig,
         headroom: float = 0.5,
-        warm_budget: Optional[int] = None,
         model: str = "ewma",
         epsilon: float = 0.05,
         seasonal_period_s: Optional[float] = None,
@@ -75,7 +74,6 @@ class WarmLambdaHybridPolicy(Policy):
         self.cfg = cfg
         self.headroom = float(headroom)
         self.epsilon = float(epsilon)
-        self.warm_budget = warm_budget
         self.name = mode
         period_windows = (
             max(1, round(seasonal_period_s / cfg.decision_interval_s))
@@ -83,7 +81,6 @@ class WarmLambdaHybridPolicy(Policy):
         )
         self.forecaster = get_forecaster(model, period_windows)
         self.last_forecast_rate: Optional[float] = None
-        self.last_budget_clamped = False
         self.forecast_history: dict[float, float] = {}
 
     def decide(self, history: TrafficHistory, state: SimState) -> int:
@@ -95,13 +92,7 @@ class WarmLambdaHybridPolicy(Policy):
             "wl_quantile_full",
         }
         if not history.counts and self.mode in proactive_modes:
-            target = 1
-            if self.warm_budget is not None:
-                self.last_budget_clamped = target > self.warm_budget
-                target = min(target, self.warm_budget)
-            else:
-                self.last_budget_clamped = False
-            return max(0, min(self.cfg.max_instances, target))
+            return max(0, min(self.cfg.max_instances, 1))
 
         rate = self.forecaster.predict(history.counts, history.window_s)
         self.last_forecast_rate = rate
@@ -140,11 +131,6 @@ class WarmLambdaHybridPolicy(Policy):
             cap_corr = math.ceil(curr_load * (1.0 + self.headroom))
             target = max(cap_forecast, cap_corr)
 
-        self.last_budget_clamped = False
-        if self.warm_budget is not None:
-            self.last_budget_clamped = target > self.warm_budget
-            target = min(target, self.warm_budget)
-
         return max(0, min(self.cfg.max_instances, target))
 
 
@@ -182,7 +168,6 @@ def instantiate_policy(
     cfg: SimConfig,
     fixed_n: Optional[int] = 5,
     headroom: float = 0.5,
-    warm_budget: Optional[int] = None,
     model: str = "ewma",
     epsilon: float = 0.05,
     seasonal_period_s: Optional[float] = None,
@@ -218,7 +203,6 @@ def instantiate_policy(
             mode=policy_name,
             cfg=cfg,
             headroom=headroom,
-            warm_budget=warm_budget,
             model=model,
             epsilon=epsilon,
             seasonal_period_s=seasonal_period_s,
@@ -313,7 +297,6 @@ def build_capacity_plan(
             avg_latency_s=average([item.avg_latency_s for item in group]),
             p95_latency_s=average([item.p95_latency_s for item in group]),
             dropped_requests=sum(item.dropped_requests for item in group),
-            estimated_cost_units=sum(item.interval_cost for item in group),
             shortfall_instances=round(sum(item.shortfall for item in group) / len(group)),
         ))
     return points, resolution * group_size
@@ -361,7 +344,6 @@ def build_plan_summary(
         "cold_start_rate": float(metrics["cold_start_rate"]) if not math.isnan(metrics["cold_start_rate"]) else None,
         "mean_latency_s": float(metrics["mean_latency_s"]) if not math.isnan(metrics["mean_latency_s"]) else None,
         "p95_latency_s": float(metrics["p95_latency_s"]) if not math.isnan(metrics["p95_latency_s"]) else None,
-        "total_cost": float(metrics["total_cost"]),
         "average_recommended_warm": float(sum(item.recommended_warm for item in plans) / len(plans)) if plans else 0.0,
         "peak_recommended_warm": int(max((item.recommended_warm for item in plans), default=0)),
         "intervals_with_shortfall": int(sum(item.shortfall > 0 for item in plans)),
@@ -394,7 +376,6 @@ def build_assumption_set(
     trace_metadata: dict[str, Any],
     headroom: float,
     epsilon: float,
-    warm_budget: int | None,
 ) -> dict[str, Any]:
     """Describe the exact simulator and workload assumptions for one run."""
     return {
@@ -408,9 +389,7 @@ def build_assumption_set(
         "active_forecaster": active_forecaster,
         "headroom": headroom,
         "epsilon": epsilon,
-        "warm_budget": warm_budget,
         "configuration": asdict(cfg),
-        "cost_units": "dimensionless instance-time units; not provider dollars",
         "q90_method": _forecast_q90_method(model),
     }
 
@@ -422,7 +401,6 @@ def _execute_policy(
     policy_name: str,
     fixed_n: int | None,
     headroom: float,
-    warm_budget: int | None,
     model: str,
     epsilon: float,
     seed: int,
@@ -437,7 +415,6 @@ def _execute_policy(
             cfg=cfg,
             fixed_n=fixed_n,
             headroom=headroom,
-            warm_budget=warm_budget,
             model=model,
             epsilon=epsilon,
         )
@@ -470,7 +447,6 @@ def _execute_policy(
             trace_metadata=trace_metadata,
             headroom=headroom,
             epsilon=epsilon,
-            warm_budget=warm_budget,
         ),
         "intervals": intervals,
         "capacity_plan": capacity_plan,
@@ -490,7 +466,6 @@ def run_single_simulation(req: RunRequest) -> dict[str, Any]:
         policy_name=req.policy,
         fixed_n=req.fixed_n,
         headroom=req.headroom,
-        warm_budget=req.warm_budget,
         model=req.model,
         epsilon=req.epsilon,
         seed=req.seed,
@@ -510,8 +485,6 @@ def run_single_simulation(req: RunRequest) -> dict[str, Any]:
         "decision_interval_s": cfg.decision_interval_s,
         "lead_time_s": cfg.lead_time_s,
         "active_forecaster": policy_result["active_forecaster"],
-        "warm_cost_weight": cfg.warm_cost_weight,
-        "busy_cost_weight": cfg.busy_cost_weight,
     }
 
     return {
@@ -534,7 +507,6 @@ def run_comparison(req: CompareRequest) -> dict[str, Any]:
             policy_name=pol_name,
             fixed_n=req.fixed_n,
             headroom=req.headroom,
-            warm_budget=req.warm_budget,
             model=req.model,
             epsilon=req.epsilon,
             seed=req.seed,
@@ -599,7 +571,6 @@ def run_real_trace_comparison(req: RealTraceRunRequest) -> dict[str, Any]:
             policy_name=policy_name,
             fixed_n=req.fixed_n,
             headroom=req.headroom,
-            warm_budget=req.warm_budget,
             model=req.model,
             epsilon=req.epsilon,
             seed=req.seed,
@@ -658,7 +629,6 @@ def get_results_summary() -> dict[str, Any]:
     # Metric columns to aggregate
     candidate_metrics = [
         "cold_start_rate",
-        "total_cost",
         "utilization",
         "mean_latency_s",
         "p50_latency_s",

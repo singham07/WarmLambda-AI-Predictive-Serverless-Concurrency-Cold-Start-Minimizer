@@ -5,7 +5,7 @@ const steps = [
   ["Discrete-event simulator", "Requests move through initializing, idle, and busy instance states with queue timeouts."],
   ["Forecaster", "A named forecaster uses completed interval counts only. No future arrivals enter a decision."],
   ["Little's Law sizing", "N = ceil(rate x mean execution time x (1 + headroom)). The result is capped by max instances."],
-  ["Correction and budget", "The full policy compares forecast capacity with current busy and queued load, then applies an optional budget."],
+  ["Reactive correction", "The full policy compares forecast capacity with current busy and queued load."],
 ];
 
 export default function Method() {
@@ -27,7 +27,6 @@ export default function Method() {
         <ul className="plain-list">
           <li>One invocation runs per instance at a time.</li>
           <li>Cold-start time is fixed by the simulation configuration.</li>
-          <li>Costs are dimensionless instance-time units.</li>
           <li>Known seasonal periods are an explicit experiment assumption.</li>
           <li>Synthetic traffic does not establish production performance.</li>
         </ul>

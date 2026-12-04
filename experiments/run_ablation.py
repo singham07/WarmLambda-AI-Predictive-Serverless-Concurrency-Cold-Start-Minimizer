@@ -18,7 +18,7 @@ from backend.api.services import instantiate_policy
 
 
 def main() -> None:
-    """Print mean cold-start, p95 latency, and cost for each ablation."""
+    """Print mean cold-start and p95 latency for each ablation."""
     policy_names = ("no_warming", "fixed_5", "reactive", "wl_forecast_only", "wl_full")
     aggregates: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
 
@@ -40,15 +40,15 @@ def main() -> None:
                     compute_metrics(simulate(trace, policy, cfg), cfg)
                 )
 
-    print("scenario | policy            | mean cold_start_rate | mean p95_latency_s | mean total_cost")
-    print("---------+-------------------+----------------------+--------------------+----------------")
+    print("scenario | policy            | mean cold_start_rate | mean p95_latency_s")
+    print("---------+-------------------+----------------------+-------------------")
     for scenario in SCENARIOS:
         for policy in policy_names:
             rows = aggregates[(scenario, policy)]
             mean = lambda key: sum(float(row[key]) for row in rows) / len(rows)
             print(
                 f"{scenario:9} | {policy:17} | {mean('cold_start_rate'):20.6f} | "
-                f"{mean('p95_latency_s'):18.6f} | {mean('total_cost'):14.1f}"
+                f"{mean('p95_latency_s'):18.6f}"
             )
 
 

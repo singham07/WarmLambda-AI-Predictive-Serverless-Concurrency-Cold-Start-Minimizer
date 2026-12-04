@@ -60,12 +60,6 @@ class TestDefaults:
         assert cfg.decision_interval_s == interval_s
         assert cfg.lead_time_s == cfg.init_time_s + interval_s
 
-    def test_warm_cost_weight(self) -> None:
-        assert self.cfg.warm_cost_weight == 1.0
-
-    def test_busy_cost_weight(self) -> None:
-        assert self.cfg.busy_cost_weight == 1.0
-
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Custom config
@@ -83,11 +77,6 @@ class TestCustomConfig:
         cfg = SimConfig(max_instances=50)
         assert cfg.max_instances == 50
 
-    def test_custom_cost_weights(self) -> None:
-        cfg = SimConfig(warm_cost_weight=2.5, busy_cost_weight=0.5)
-        assert cfg.warm_cost_weight == 2.5
-        assert cfg.busy_cost_weight == 0.5
-
     def test_zero_init_time_allowed(self) -> None:
         """init_time_s == 0 is explicitly permitted (instantaneous cold start)."""
         cfg = SimConfig(init_time_s=0.0)
@@ -104,8 +93,6 @@ class TestCustomConfig:
             concurrency_per_instance=2,
             queue_timeout_s=5.0,
             decision_interval_s=10.0,
-            warm_cost_weight=1.5,
-            busy_cost_weight=0.8,
         )
         assert cfg.duration_s == 1800.0
         assert cfg.init_time_s == 0.5
@@ -116,8 +103,6 @@ class TestCustomConfig:
         assert cfg.concurrency_per_instance == 2
         assert cfg.queue_timeout_s == 5.0
         assert cfg.decision_interval_s == 10.0
-        assert cfg.warm_cost_weight == 1.5
-        assert cfg.busy_cost_weight == 0.8
 
     def test_frozen_immutability(self) -> None:
         """SimConfig is frozen; attribute assignment must raise FrozenInstanceError."""
@@ -151,10 +136,6 @@ class TestValidation:
             ("queue_timeout_s", -5.0),
             ("decision_interval_s", 0),
             ("decision_interval_s", -10.0),
-            ("warm_cost_weight", 0),
-            ("warm_cost_weight", -0.1),
-            ("busy_cost_weight", 0),
-            ("busy_cost_weight", -2.0),
         ],
     )
     def test_positive_field_raises(self, field: str, bad_value: float) -> None:

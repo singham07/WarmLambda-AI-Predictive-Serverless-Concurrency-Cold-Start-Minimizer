@@ -169,7 +169,6 @@ def get_policies() -> PoliciesResponse:
             description="WarmLambda proactive sizing using a forecast and Little's Law.",
             parameters={
                 "headroom": "Proactive safety margin multiplier above Little's Law (float >= 0.0, default 0.5)",
-                "warm_budget": "Optional ceiling capping max warm instances (int >= 0)",
                 "model": "hgb, hgb_q90, ewma, ewma_trend, seasonal, persistence, or gru.",
             },
         ),
@@ -178,7 +177,6 @@ def get_policies() -> PoliciesResponse:
             description="WarmLambda reactive concurrency adjustment tracking instantaneous active + queued load.",
             parameters={
                 "headroom": "Headroom margin multiplier on current concurrency (float >= 0.0, default 0.5)",
-                "warm_budget": "Optional ceiling capping max warm instances (int >= 0)",
                 "model": "hgb, hgb_q90, ewma, ewma_trend, seasonal, persistence, or gru.",
             },
         ),
@@ -187,7 +185,6 @@ def get_policies() -> PoliciesResponse:
             description="Complete WarmLambda hybrid policy combining proactive EWMA forecast with reactive concurrency correction.",
             parameters={
                 "headroom": "Safety margin multiplier on both forecast and load (float >= 0.0, default 0.5)",
-                "warm_budget": "Optional ceiling capping max warm instances (int >= 0)",
                 "model": "hgb, hgb_q90, ewma, ewma_trend, seasonal, persistence, or gru.",
             },
         ),
@@ -297,7 +294,7 @@ def export_capacity_plan(req: RunRequest) -> StreamingResponse:
         "time_start_s", "time_end_s", "observed_requests", "predicted_requests",
         "recommended_warm_instances", "ready_instances", "cold_starts",
         "avg_latency_s", "p95_latency_s", "dropped_requests",
-        "estimated_cost_units", "shortfall_instances",
+        "shortfall_instances",
     ])
     for point in sim_data["capacity_plan"]:
         writer.writerow([
@@ -305,7 +302,7 @@ def export_capacity_plan(req: RunRequest) -> StreamingResponse:
             point.predicted_requests, point.recommended_warm_instances,
             point.ready_instances, point.cold_starts, point.avg_latency_s,
             point.p95_latency_s, point.dropped_requests,
-            point.estimated_cost_units, point.shortfall_instances,
+            point.shortfall_instances,
         ])
     headers = {"Content-Disposition": 'attachment; filename="capacity_plan.csv"'}
     return StreamingResponse(

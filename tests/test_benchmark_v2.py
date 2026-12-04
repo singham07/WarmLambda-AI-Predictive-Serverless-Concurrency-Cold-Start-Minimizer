@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import csv
 import json
-import math
 from pathlib import Path
 
 from backend.warmlambda.core.real_traces import (
@@ -21,8 +20,6 @@ from experiments.run_benchmark_v2 import (
     INIT_TIMES,
     METRIC_OBJECTIVES,
     SweepCase,
-    WARM_COST_WEIGHTS,
-    _cost_for_mode,
     _outcome,
     build_sweep_cases,
     generate_real_workloads,
@@ -42,19 +39,6 @@ def test_sweep_covers_requested_values() -> None:
     assert {case.decision_interval_s for case in cases} == set(DECISION_INTERVALS)
     assert {case.epsilon for case in cases} == set(EPSILONS)
     assert {case.headroom for case in cases} == set(HEADROOMS)
-    assert {case.warm_cost_weight for case in cases} == set(WARM_COST_WEIGHTS)
-
-
-def test_aws_like_cost_is_assumed_idle_to_busy_ratio() -> None:
-    metrics = {
-        "total_cost": 50.0,
-        "busy_instance_seconds": 10.0,
-        "idle_warm_instance_seconds": 20.0,
-        "init_instance_seconds": 5.0,
-    }
-
-    assert _cost_for_mode(metrics, "dimensionless", 0.25) == 50.0
-    assert _cost_for_mode(metrics, "aws-like-assumed", 0.25) == 20.0
 
 
 def test_outcome_tolerance_and_direction() -> None:
@@ -143,17 +127,16 @@ def test_run_case_reports_metrics_outcomes_and_writes_figure(tmp_path: Path) -> 
     )
     case = SweepCase(
         case_id="test_case",
-        sweep_axis="warm_cost_weight",
+        sweep_axis="headroom",
         sweep_value="0.5",
         init_time_s=0.3,
         idle_timeout_s=5.0,
         decision_interval_s=10.0,
         epsilon=0.05,
         headroom=0.5,
-        warm_cost_weight=0.5,
     )
 
-    rows = run_case(workload, case, seed=0, cost_mode="aws-like-assumed", slo_s=0.5)
+    rows = run_case(workload, case, seed=0, slo_s=0.5)
 
     assert {row["policy"] for row in rows} == {
         "no_warming",
@@ -167,14 +150,6 @@ def test_run_case_reports_metrics_outcomes_and_writes_figure(tmp_path: Path) -> 
     }
     for row in rows:
         assert all(metric in row for metric in METRIC_OBJECTIVES)
-        assert row["cost_mode"] == "AWS-like (ASSUMED)"
-        assert "not dollars" in row["cost_units"]
-        assert math.isclose(
-            row["total_cost"],
-            row["busy_instance_seconds"]
-            + 0.5 * row["idle_warm_instance_seconds"]
-            + row["init_instance_seconds"],
-        )
     for candidate in (row for row in rows if row["policy"] in CANDIDATES):
         assert all(
             f"{metric}_outcome" in candidate for metric in METRIC_OBJECTIVES
@@ -182,7 +157,6 @@ def test_run_case_reports_metrics_outcomes_and_writes_figure(tmp_path: Path) -> 
         assert "cold_start_gap_closed" in candidate
         assert "p99_latency_gap_closed" in candidate
         assert "cold_starts_avoided_per_extra_instance_second" in candidate
-        assert "cost_ratio_vs_fixed_5" in candidate
 
     csv_path = tmp_path / "benchmark.csv"
     figure_path = tmp_path / "outcomes.png"
@@ -195,13 +169,9 @@ def test_run_case_reports_metrics_outcomes_and_writes_figure(tmp_path: Path) -> 
     assert figure_path.is_file() and figure_path.stat().st_size > 0
 
     summary_path = tmp_path / "summary_v2.md"
-    cold_pareto_path = tmp_path / "pareto_cold.png"
-    p99_pareto_path = tmp_path / "pareto_p99.png"
     summaries = generate_benchmark_v2_reports(
         rows,
         summary_path=summary_path,
-        cold_starts_path=cold_pareto_path,
-        p99_path=p99_pareto_path,
     )
 
     summary_text = summary_path.read_text(encoding="utf-8")
@@ -217,8 +187,4 @@ def test_run_case_reports_metrics_outcomes_and_writes_figure(tmp_path: Path) -> 
     }
     assert "paired 95% cluster bootstrap" in summary_text
     assert "Every unordered pair of policies" in summary_text
-    assert "Δ cost (95% CI)" in summary_text
-    assert "Cost ratio" in summary_text
     assert "no significant difference" in summary_text
-    assert cold_pareto_path.is_file() and cold_pareto_path.stat().st_size > 0
-    assert p99_pareto_path.is_file() and p99_pareto_path.stat().st_size > 0

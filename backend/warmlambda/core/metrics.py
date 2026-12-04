@@ -10,8 +10,7 @@ Computes a flat dictionary of aggregate statistics from a
 Edge-case contract
 ------------------
 * **No requests** (empty trace): counts are ``0``, rates are ``0.0``,
-  latency percentiles are ``float('nan')``, utilization is ``float('nan')``,
-  total_cost is ``0.0``.
+  latency percentiles are ``float('nan')``, utilization is ``float('nan')``.
 * **All dropped**: ``cold_start_rate`` is ``float('nan')`` (0 non-dropped),
   latency percentiles are ``float('nan')``, utilization follows from
   instance seconds.
@@ -39,7 +38,7 @@ def compute_metrics(result: SimResult, cfg: SimConfig) -> dict[str, Any]:
     result : SimResult
         Output of :func:`~warmlambda.core.simulator.simulate`.
     cfg : SimConfig
-        The configuration used for the run (supplies cost weights).
+        The configuration used for the run.
 
     Returns
     -------
@@ -74,9 +73,6 @@ def compute_metrics(result: SimResult, cfg: SimConfig) -> dict[str, Any]:
         Total instance-seconds spent in IDLE (warm) state.
     init_instance_seconds : float
         Total instance-seconds spent in INITIALIZING state.
-    total_cost : float
-        ``busy_seconds * busy_cost_weight
-        + (idle_warm_seconds + init_seconds) * warm_cost_weight``.
     utilization : float
         ``busy_seconds / (busy + idle_warm + init)``, or ``nan`` when
         total instance-seconds is zero.
@@ -117,11 +113,6 @@ def compute_metrics(result: SimResult, cfg: SimConfig) -> dict[str, Any]:
     idle_s = result.idle_warm_seconds
     init_s = result.init_seconds
 
-    total_cost = (
-        busy_s * cfg.busy_cost_weight
-        + (idle_s + init_s) * cfg.warm_cost_weight
-    )
-
     total_instance_s = busy_s + idle_s + init_s
     utilization = busy_s / total_instance_s if total_instance_s > 0 else _NAN
 
@@ -138,7 +129,6 @@ def compute_metrics(result: SimResult, cfg: SimConfig) -> dict[str, Any]:
         "busy_instance_seconds": busy_s,
         "idle_warm_instance_seconds": idle_s,
         "init_instance_seconds": init_s,
-        "total_cost": total_cost,
         "utilization": utilization,
     }
 

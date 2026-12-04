@@ -4,7 +4,6 @@ import { friendlyName, number } from "../lib/format";
 
 const METRICS = [
   ["cold_start_rate", "Cold start rate", true],
-  ["total_cost", "Cost", false],
   ["mean_latency_s", "Mean latency", false],
   ["utilization", "Utilization", true],
 ];

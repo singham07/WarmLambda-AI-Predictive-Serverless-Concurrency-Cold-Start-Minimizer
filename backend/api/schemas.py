@@ -13,7 +13,7 @@ from backend.warmlambda.core.forecaster_registry import (
     default_model_name,
 )
 
-DISCLAIMER: str = "Simulated estimates under stated assumptions; not real AWS costs."
+DISCLAIMER: str = "Simulated estimates under stated assumptions; not real AWS measurements."
 
 
 def _validate_forecaster_name(value: str) -> str:
@@ -81,7 +81,6 @@ class RunRequest(BaseModel):
     fixed_n: Optional[int] = Field(default=None, ge=0, description="Instances for fixed policy")
     headroom: float = Field(default=0.5, ge=0.0, le=10.0, description="Safety headroom margin")
     epsilon: float = Field(default=0.05, gt=0.0, lt=1.0, description="Maximum Poisson overflow probability")
-    warm_budget: Optional[int] = Field(default=None, ge=0, description="Max warm instance ceiling")
     model: str = Field(default_factory=default_model_name, description="Forecaster name")
     seed: int = Field(default=42, ge=0, description="PRNG seed for trace reproducibility")
 
@@ -138,7 +137,6 @@ class CompareRequest(BaseModel):
     fixed_n: Optional[int] = Field(default=5, ge=0, description="Instances for fixed policy")
     headroom: float = Field(default=0.5, ge=0.0, le=10.0, description="Safety headroom margin")
     epsilon: float = Field(default=0.05, gt=0.0, lt=1.0, description="Maximum Poisson overflow probability")
-    warm_budget: Optional[int] = Field(default=None, ge=0, description="Max warm instance ceiling")
     model: str = Field(default_factory=default_model_name, description="Forecaster name")
     seed: int = Field(default=42, ge=0, description="PRNG seed for trace reproducibility")
 
@@ -192,7 +190,6 @@ class RealTraceRunRequest(BaseModel):
     fixed_n: Optional[int] = Field(default=5, ge=0)
     headroom: float = Field(default=0.5, ge=0.0, le=10.0)
     epsilon: float = Field(default=0.05, gt=0.0, lt=1.0)
-    warm_budget: Optional[int] = Field(default=None, ge=0)
     model: str = Field(default_factory=default_model_name)
     seed: int = Field(default=42, ge=0)
     init_time_s: Optional[float] = Field(default=None, gt=0.0)
@@ -251,7 +248,6 @@ class CapacityPlanPoint(BaseModel):
     avg_latency_s: Optional[float]
     p95_latency_s: Optional[float]
     dropped_requests: int
-    estimated_cost_units: float
     shortfall_instances: int
 
 
@@ -308,8 +304,6 @@ class BenchmarkComparisonSummary(BaseModel):
     p99_latency_gap_closed_verdict: str
     cold_starts_difference: BenchmarkMetricCI
     p99_latency_difference_s: BenchmarkMetricCI
-    cost_difference: BenchmarkMetricCI
-    candidate_to_baseline_cost_ratio: Optional[float]
     cold_starts_avoided_per_extra_instance_second: BenchmarkMetricCI
 
 

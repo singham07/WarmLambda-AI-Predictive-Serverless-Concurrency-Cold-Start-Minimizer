@@ -136,7 +136,6 @@ def test_run_per_policy(policy: str) -> None:
     metrics = data["metrics"]
     assert "n_requests" in metrics
     assert "cold_start_rate" in metrics
-    assert "total_cost" in metrics
     assert metrics["n_requests"] > 0
 
     # Downsampling constraint: at most 500 points
@@ -324,9 +323,9 @@ def test_results_summary(tmp_path, monkeypatch) -> None:
 def _benchmark_fixture_rows() -> list[dict[str, str]]:
     rows = []
     for seed, candidate_gap in ((0, 0.4), (1, 0.6)):
-        for policy, gap, p99_gap, cold_starts, p99, cost in (
-            ("no_warming", 0.0, 0.0, 10.0, 1.0, 20.0),
-            ("wl_full", candidate_gap, candidate_gap, 5.0, 0.5, 30.0),
+        for policy, gap, p99_gap, cold_starts, p99 in (
+            ("no_warming", 0.0, 0.0, 10.0, 1.0),
+            ("wl_full", candidate_gap, candidate_gap, 5.0, 0.5),
         ):
             rows.append({
                 "seed": str(seed),
@@ -340,12 +339,10 @@ def _benchmark_fixture_rows() -> list[dict[str, str]]:
                 "decision_interval_s": "10.0",
                 "epsilon": "0.05",
                 "headroom": "0.5",
-                "warm_cost_weight": "1.0",
                 "cold_start_gap_closed": str(gap),
                 "p99_latency_gap_closed": str(p99_gap),
                 "cold_start_count": str(cold_starts),
                 "p99_latency_s": str(p99),
-                "total_cost": str(cost),
                 "cold_starts_avoided_per_extra_instance_second": "0.5",
             })
     return rows
@@ -368,7 +365,6 @@ def test_benchmark_summary_service_calculates_paired_gap_cis(tmp_path) -> None:
     assert comparison["cold_start_gap_closed"]["estimate"] == pytest.approx(0.5)
     assert comparison["cold_start_gap_closed"]["n_clusters"] == 2
     assert comparison["cold_start_gap_closed_verdict"] == "win"
-    assert comparison["candidate_to_baseline_cost_ratio"] == pytest.approx(1.5)
 
 
 def test_benchmark_summary_endpoint_returns_gap_closed_confidence_intervals(monkeypatch) -> None:

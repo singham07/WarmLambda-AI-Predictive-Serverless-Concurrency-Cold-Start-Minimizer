@@ -2,14 +2,14 @@
 
 WarmLambda AI is a discrete-event simulator and interactive dashboard designed to evaluate and compare warm-capacity policies in serverless computing platforms (inspired by AWS Lambda).
 
-It models the full container lifecycle (cold starts, warm idle states, active execution, eviction, and queue timeouts) and benchmarks predictive keep-alive strategies against reactive and static provisioning baselines. Costs are measured in dimensionless simulation units, providing a controlled environment for algorithmic research without cloud provider costs or deployment overheads.
+It models the full container lifecycle (cold starts, warm idle states, active execution, eviction, and queue timeouts) and benchmarks predictive keep-alive strategies against reactive and static provisioning baselines in a controlled simulation environment.
 
 The standard simulation duration is **3600 seconds (1 hour)** and the default
 idle timeout is **60 seconds** for the legacy benchmark. API requests shorter than 600 seconds are
 rejected unless they explicitly set `allow_short_runs=true` for diagnostics.
 
 > [!NOTE]
-> All simulation results, metrics, and capacity levels are simulated estimates under stated theoretical assumptions. They are not real AWS measurements or billing invoices.
+> All simulation results, metrics, and capacity levels are simulated estimates under stated theoretical assumptions. They are not real AWS measurements.
 
 ---
 
@@ -20,7 +20,7 @@ The system consists of a modular simulation core, an experiment runner, a FastAP
 ```mermaid
 flowchart LR
     TG[Traffic Generator] --> SIM[Simulator Engine]
-    SIM <--> POL["Policy (Forecaster + Capacity + Correction + Budget)"]
+    SIM <--> POL["Policy (Forecaster + Capacity + Correction)"]
     SIM --> MET[Metrics Computer]
     MET --> API[FastAPI Backend]
     API --> DASH[React Dashboard]
@@ -32,8 +32,7 @@ flowchart LR
    - **Forecaster**: Predicts next-window arrival rates using causal statistical or trained estimators. ML code and model artifacts are grouped in `models/`.
    - **Capacity**: Sizes capacity to a configurable Poisson demand quantile; Little's Law remains available as a baseline.
    - **Correction**: Reactively boosts capacity based on instantaneous queue length and busy instances.
-   - **Budget**: Enforces maximum warm instance ceilings.
-4. **Metrics Computer**: Calculates cold-start rates, latency percentiles (p50, p95, p99), total weighted instance costs, resource utilization, and drop rates.
+4. **Metrics Computer**: Calculates cold-start rates, latency percentiles (p50, p95, p99), instance-seconds, resource utilization, and drop rates.
 5. **FastAPI Backend**: Serves REST endpoints for scenario inspection, policy runs, comparative batch executions, and aggregated summaries.
 6. **React Dashboard**: An interactive, accessible web interface built with React, Vite, and Recharts for exploring trade-offs and visualizing time series.
 
@@ -141,7 +140,7 @@ python -m experiments.run_all
 
 The runner selects the function manifest, runs the synthetic benchmarks,
 trains/evaluates the real-trace forecasters, and generates benchmark-v2
-comparisons and Pareto figures. It overwrites outputs owned by these
+comparisons. It overwrites outputs owned by these
 experiments without deleting unrelated files. Benchmark-v2 runs independent
 seeds in up to four worker processes by default; override this with
 `--workers N` when running it directly. Completed seeds are checkpointed to
@@ -201,8 +200,8 @@ invocation files are missing.
    python -m experiments.diagnose
    ```
 
-8. **Run policy ablations** (prints aggregate cold-start, p95-latency, and
-   cost results):
+8. **Run policy ablations** (prints aggregate cold-start and p95-latency
+   results):
    ```bash
    python -m experiments.run_ablation
    ```
@@ -213,9 +212,8 @@ invocation files are missing.
    python -m experiments.run_forecast_policy
    ```
 
-10. **Run scale-to-zero realistic scenarios** (`results/realistic.csv`,
-    `results/realistic_summary.md`, `results/pareto.csv`, and figures under
-    `results/figures/`):
+10. **Run scale-to-zero realistic scenarios** (`results/realistic.csv` and
+    `results/realistic_summary.md`):
     ```bash
     python -m experiments.run_realistic
     ```
@@ -225,17 +223,14 @@ invocation files are missing.
     ```bash
     python -m experiments.run_benchmark_v2
     ```
-    It writes the sensitivity CSV and outcome figure, `results/summary_v2.md`,
-    and cost-versus-cold-start/p99 Pareto figures with paired 95% cluster
-    bootstrap intervals. The summary compares every unordered policy pair at
-    the reference settings and reports gap-closed metrics, baseline-relative
-    cost, and cold starts avoided per extra instance-second. Defaults use five
+    It writes the sensitivity CSV, outcome figure, and `results/summary_v2.md`
+    with paired 95% cluster bootstrap intervals. The summary compares every
+    unordered policy pair at the reference settings and reports gap-closed
+    metrics and cold starts avoided per extra instance-second. Defaults use five
     seeds, five functions per real-trace stratum, and up to four parallel
     workers. `--bootstrap-resamples` must be at least 10,000. Outcome-figure
     counts are descriptive, while significance-qualified verdicts are in the
-    summary. Optional
-    `--cost-mode aws-like-assumed` is explicitly assumed and never reports
-    provider prices.
+    summary.
 
 For generated policy and forecaster findings, including losses, see
 [docs/RESULTS.md](docs/RESULTS.md). The API also exposes

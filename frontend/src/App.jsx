@@ -32,7 +32,7 @@ export default function App() {
             <NavLink to="/experiment-results">Experiments</NavLink>
             <NavLink to="/method">Method</NavLink>
           </nav>
-          <span className="sim-note"><i />Simulated estimates, not real AWS measurements or costs</span>
+          <span className="sim-note"><i />Simulated estimates, not real AWS measurements</span>
         </div>
       </header>
 

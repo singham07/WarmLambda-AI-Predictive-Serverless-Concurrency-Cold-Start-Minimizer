@@ -5,7 +5,7 @@ Evaluate WarmLambdaPolicy with varying headroom against baseline policies.
 
 Runs WarmLambda with headroom in [0.2, 0.5, 1.0] across all scenarios and seeds 0..4.
 Writes results to results/forecast_policy.csv, loads results/baselines.csv, and
-prints comprehensive comparison tables of cold_start_rate and total_cost per scenario.
+prints comprehensive comparison tables of cold_start_rate per scenario.
 """
 
 from __future__ import annotations
@@ -87,7 +87,7 @@ def main() -> None:
             for r in reader:
                 # Convert numeric fields
                 converted = dict(r)
-                for key in ["cold_start_rate", "total_cost"]:
+                for key in ["cold_start_rate"]:
                     if key in converted and converted[key] != "":
                         try:
                             converted[key] = float(converted[key])
@@ -115,17 +115,13 @@ def main() -> None:
 
     # Group metrics by (scenario, policy)
     cold_start_sum: dict[tuple[str, str], float] = defaultdict(float)
-    cost_sum: dict[tuple[str, str], float] = defaultdict(float)
     count: dict[tuple[str, str], int] = defaultdict(int)
 
     for r in combined_rows:
         key = (r["scenario"], r["policy"])
         cs = r.get("cold_start_rate")
-        tc = r.get("total_cost")
         if isinstance(cs, (int, float)) and not (isinstance(cs, float) and math.isnan(cs)):
             cold_start_sum[key] += float(cs)
-        if isinstance(tc, (int, float)) and not (isinstance(tc, float) and math.isnan(tc)):
-            cost_sum[key] += float(tc)
         count[key] += 1
 
     # Desired policy display order
@@ -146,22 +142,21 @@ def main() -> None:
     all_scenarios = list(SCENARIOS.keys())
 
     print("\n" + "=" * 70)
-    print("PER-SCENARIO POLICY COMPARISON: COLD START RATE & TOTAL COST")
+    print("PER-SCENARIO POLICY COMPARISON: COLD START RATE")
     print("=" * 70)
 
     for sc in all_scenarios:
         print(f"\n--- Scenario: {sc.upper()} ---")
-        header = ["Policy", "Mean Cold Start Rate", "Mean Total Cost"]
+        header = ["Policy", "Mean Cold Start Rate"]
         table_rows = []
 
         for pol in policy_display_order:
             cnt = count.get((sc, pol), 0)
             if cnt > 0:
                 mean_cs = cold_start_sum[(sc, pol)] / cnt
-                mean_cost = cost_sum[(sc, pol)] / cnt
-                table_rows.append([pol, f"{mean_cs:.6f}", f"{mean_cost:.1f}"])
+                table_rows.append([pol, f"{mean_cs:.6f}"])
             else:
-                table_rows.append([pol, "N/A", "N/A"])
+                table_rows.append([pol, "N/A"])
 
         print(_format_table(header, table_rows))
 

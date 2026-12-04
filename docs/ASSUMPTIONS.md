@@ -3,7 +3,7 @@
 This document enumerates the core modeling assumptions, parameter values, and design rationale of the WarmLambda AI simulator.
 
 > [!NOTE]
-> All simulation outputs, instance counts, and cost metrics are simulated mathematical estimates under stated theoretical assumptions. They are not real AWS Lambda measurements, telemetry, or AWS billing invoices.
+> All simulation outputs and instance counts are simulated mathematical estimates under stated theoretical assumptions. They are not real AWS Lambda measurements or telemetry.
 
 ---
 
@@ -23,8 +23,6 @@ The table below maps all configurable simulation parameters from `SimConfig` ([b
 | `queue_timeout_s` | `10.0` | seconds | Maximum queue dwell time before invocation drop. Represents API Gateway or client request timeout thresholds (HTTP 504 / 429 throttle error). |
 | `decision_interval_s` | `20.0` | seconds | Policy evaluation tick period. Defaults to 20; the dashboard offers 1, 5, 10, and 20 second presets, and the API accepts any positive value. |
 | `lead_time_s` | `21.0` | seconds | Derived provisioning horizon: `init_time_s + decision_interval_s`. |
-| `warm_cost_weight` | `1.0` | unit / instance-second | Dimensionless resource consumption multiplier for an instance held idle in the warm state. |
-| `busy_cost_weight` | `1.0` | unit / instance-second | Dimensionless resource consumption multiplier for an instance actively executing invocations. Baseline reference cost. |
 
 ---
 
@@ -87,7 +85,7 @@ totals on adjacent days.
 and one first-active-minute slice from each committed Azure function stratum.
 The real dataset must be installed locally under `data/azure/`. The sweep
 crosses all requested `init_time_s` and `idle_timeout_s` values, then varies
-decision interval, epsilon, headroom, and warm cost weight one factor at a
+decision interval, epsilon, and headroom one factor at a
 time around the documented reference configuration. Outputs are
 `results/benchmark_v2.csv` and `results/benchmark_v2_outcomes.png`.
 
@@ -98,16 +96,11 @@ prior-day profile in these one-hour/one-minute benchmark workloads and
 therefore remains at zero target; evaluate it with a multi-day trace to assess
 its learned schedule. Values
 within 1% relative difference count as ties; p50/p95/p99 latency, cold-start
-rate, burst cold starts, SLO violation rate, drop rate, and cost are lower-is-
+rate, burst cold starts, SLO violation rate, and drop rate are lower-is-
 better, while utilization is higher-is-better. Use `--synthetic-only` if the
-public traces are unavailable. The default cost mode retains the simulator's
-dimensionless cost. `--cost-mode aws-like-assumed` instead labels cost as
-**AWS-like (ASSUMED)** and computes busy seconds at weight 1, idle warm seconds
-at the selected idle-to-busy ratio (0.25, 0.5, or 1.0), and initialization
-seconds at weight 1. This is a relative model only and never represents
-provider prices or dollars.
+public traces are unavailable.
 
-The runner also writes `results/summary_v2.md` and two Pareto figures. The
+The runner also writes `results/summary_v2.md`. The
 summary includes paired confidence intervals for every unordered policy pair
 at the reference configuration, including each synthetic scenario and Azure
 workload group. Gap closed is normalized against no-warming and the oracle
@@ -122,15 +115,13 @@ The headline gap-closed metric is
 workload/seed for both cold-start counts and p99 latency. An equal no-warming
 and oracle value makes the denominator zero; that observation is marked
 undefined and omitted from that metric's confidence interval. The summary
-includes every unordered policy pair, reports the pairwise cost ratio, and
+includes every unordered policy pair and
 reports cold starts avoided per extra total instance-second relative to
 no-warming. Its 95% intervals use at least 10,000 paired cluster-bootstrap
 resamples: synthetic runs are clustered by seed and real traces by function
 ID. Wins and losses are claimed only when the interval for the
 policy-minus-comparator gap-closed difference excludes zero; otherwise the
-wording is “no significant difference.” The Pareto figures show mean cost against cold-start rate and
-p99 latency at the reference warm-cost weight, with cluster-bootstrap 95%
-error bars. These intervals describe variation among the sampled seeds or
+wording is “no significant difference.” These intervals describe variation among the sampled seeds or
 functions, not uncertainty in the simulator's assumptions.
 
 ## 3. Policy Assumptions and Capacity Quantiles
@@ -182,15 +173,5 @@ $$P(X > N) \leq \epsilon,\quad X \sim \text{Poisson}(\lambda \cdot \min(W,L))$$
 
 - **Lead time**: `L` is `init_time_s + decision_interval_s`, the horizon during which capacity changes become available.
 - **Epsilon**: Maximum tolerated Poisson tail probability (default 0.05).
-- **Warm Budget**: Optional upper bound on proactively maintained warm containers to prevent cost overruns.
 - **Reactive Correction**: Hybrid quantile mode takes the maximum of quantile forecast capacity and current busy + queued load.
 - **Oracle**: Uses the actual request arrival and execution times to provision the next interval's peak concurrency immediately. It cheats and is only an unattainable upper bound.
-
----
-
-## 4. Cost Model Assumptions
-
-1. **Dimensionless Units**: Costs are computed as total instance-seconds weighted by state:
-   $$\text{Total Cost} = (\text{busy\_seconds} \cdot \text{busy\_cost\_weight}) + ((\text{idle\_warm\_seconds} + \text{init\_seconds}) \cdot \text{warm\_cost\_weight})$$
-2. **Billing Equivalence**: We assume maintaining an idle warm container incurs resource cost comparable to an active container (`warm_cost_weight = 1.0`). In platforms with discounted provisioned pricing, `warm_cost_weight` can be adjusted downward (e.g. 0.25 to 0.50).
-3. **No Financial Claims**: The calculated cost is an internal relative metric to evaluate cost-performance trade-offs across policies under equal assumptions. It does not map to dollar pricing on any public cloud.

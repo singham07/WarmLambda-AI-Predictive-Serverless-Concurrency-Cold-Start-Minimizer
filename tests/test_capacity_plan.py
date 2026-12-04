@@ -38,7 +38,7 @@ def test_quantile_capacity_matches_known_poisson_quantiles() -> None:
 
 
 def test_hand_computed_capacity_plan_and_invariants() -> None:
-    """Two requests produce exact interval counts, latency, and cost totals."""
+    """Two requests produce exact interval counts and latency totals."""
     cfg = SimConfig(
         duration_s=40.0,
         decision_interval_s=20.0,
@@ -63,11 +63,6 @@ def test_hand_computed_capacity_plan_and_invariants() -> None:
     assert result.intervals[1].avg_latency_s == 1.0
     assert sum(item.cold_starts for item in result.intervals) == metrics["cold_start_count"]
     assert sum(item.observed_requests for item in result.intervals) == metrics["n_requests"]
-    assert math.isclose(
-        sum(item.interval_cost for item in result.intervals),
-        metrics["total_cost"],
-        abs_tol=1e-6,
-    )
 
 
 def test_request_at_duration_boundary_is_in_last_interval() -> None:
@@ -88,11 +83,6 @@ def test_request_at_duration_boundary_is_in_last_interval() -> None:
     assert sum(item.observed_requests for item in result.intervals) == metrics["n_requests"]
     assert sum(item.cold_starts for item in result.intervals) == metrics["cold_start_count"]
     assert result.intervals[-1].observed_requests == 2
-    assert math.isclose(
-        sum(item.interval_cost for item in result.intervals),
-        metrics["total_cost"],
-        abs_tol=1e-6,
-    )
 
 
 def test_api_capacity_plan_and_csv_export() -> None:
@@ -119,5 +109,5 @@ def test_api_capacity_plan_and_csv_export() -> None:
         "time_start_s", "time_end_s", "observed_requests", "predicted_requests",
         "recommended_warm_instances", "ready_instances", "cold_starts",
         "avg_latency_s", "p95_latency_s", "dropped_requests",
-        "estimated_cost_units", "shortfall_instances",
+        "shortfall_instances",
     ]

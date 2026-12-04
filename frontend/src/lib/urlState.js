@@ -2,7 +2,7 @@ const defaults = {
   scenario: "scheduled_bursts", duration: 3600, policies: ["no_warming", "fixed", "reactive", "wl_full"],
   seed: 42, initTime: 1, meanExec: 0.2, idleTimeout: 10, decisionInterval: 20,
   epsilon: 0.05, headroom: 0.5,
-  warmBudget: "", fixedN: 5, model: "hgb_q90",
+  fixedN: 5, model: "hgb_q90",
 };
 
 function validNumber(value, fallback, min = -Infinity) {
@@ -24,7 +24,6 @@ export function readUrlState() {
     decisionInterval: validNumber(params.get("decisionInterval"), defaults.decisionInterval, 0.1),
     epsilon: validProbability(params.get("epsilon"), defaults.epsilon),
     headroom: validNumber(params.get("headroom"), defaults.headroom, 0),
-    warmBudget: params.get("warmBudget") || "",
     fixedN: validNumber(params.get("fixedN"), defaults.fixedN, 0),
     model: params.get("model") || defaults.model,
   };
