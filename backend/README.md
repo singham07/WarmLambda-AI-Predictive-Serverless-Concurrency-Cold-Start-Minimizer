@@ -11,7 +11,7 @@ They are not real AWS measurements or production guarantees.
 ## Requirements
 
 - Python 3.10 or newer
-- Dependencies from the repository-root `requirements.txt`
+- Dependencies from `requirements-deploy.txt` (runtime API only) or `requirements.txt` (includes tests and experiments); install `requirements-ml.txt` if you want the optional `gru` TensorFlow forecaster
 - Trained model artifacts in `models/artifacts/` when
   using `hgb`, `hgb_q90`, or `gru` forecasters
 
@@ -138,7 +138,8 @@ uvicorn backend.api.main:app --host 0.0.0.0 --port 8000
 ```
 
 Alternatively, build and run the complete application using the repository
-Dockerfile:
+`Dockerfile` (which uses `requirements-deploy.txt`, emits structured stdout
+logs controlled by `LOG_LEVEL`, and exposes `/health` for readiness checks):
 
 ```bash
 docker build -t warmlambda .

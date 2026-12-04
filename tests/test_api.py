@@ -24,13 +24,18 @@ client = TestClient(app)
 
 
 def test_health() -> None:
-    """GET /health returns 200, status ok, and disclaimer."""
+    """GET /health returns 200, status ok, readiness checks, and disclaimer."""
     response = client.get("/health")
     assert response.status_code == 200
+    assert "X-Request-ID" in response.headers
     data = response.json()
     assert data["status"] == "ok"
     assert data["disclaimer"] == DISCLAIMER
     assert data["simulated"] is True
+    assert isinstance(data["checks"], dict)
+    assert "static_ui" in data["checks"]
+    assert "default_model" in data["checks"]
+    assert "results_summary" in data["checks"]
 
 
 def test_scenarios() -> None:
@@ -505,3 +510,50 @@ def test_compare_realistic_scenarios(scenario: str) -> None:
     assert set(response.json()["results"]) == {"no_warming", "wl_full"}
     for policy_result in response.json()["results"].values():
         assert policy_result["capacity_plan"]
+
+
+def test_missing_optional_dependency_returns_503(monkeypatch) -> None:
+    def missing_tf(*_args, **_kwargs):
+        raise RuntimeError(
+            "GRUForecaster requires TensorFlow; install tensorflow-cpu to use it"
+        )
+
+    monkeypatch.setattr("backend.api.services.instantiate_policy", missing_tf)
+    response = client.post(
+        "/run",
+        json={
+            "scenario": "moderate",
+            "policy": "wl_full",
+            "model": "gru",
+            "duration_s": 600.0,
+        },
+    )
+
+    assert response.status_code == 503
+    assert "GRUForecaster requires TensorFlow" in response.json()["detail"]
+
+
+def test_unknown_route_returns_404() -> None:
+    response = client.get("/this-route-does-not-exist")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Not Found"
+
+
+def test_unhandled_exception_returns_500_with_request_id(monkeypatch) -> None:
+    def boom(_req):
+        raise ValueError("unexpected simulation failure")
+
+    monkeypatch.setattr("backend.api.main.run_single_simulation", boom)
+    safe_client = TestClient(app, raise_server_exceptions=False)
+    response = safe_client.post(
+        "/run",
+        json={"scenario": "moderate", "policy": "no_warming"},
+        headers={"X-Request-ID": "deploy-test-123"},
+    )
+
+    assert response.status_code == 500
+    assert response.headers["X-Request-ID"] == "deploy-test-123"
+    assert response.json() == {
+        "detail": "Internal server error",
+        "request_id": "deploy-test-123",
+    }

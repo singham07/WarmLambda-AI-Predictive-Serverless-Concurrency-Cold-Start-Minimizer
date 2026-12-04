@@ -106,21 +106,29 @@ npm run build
 
 ### Production deployment with Docker
 
-The repository includes a production image that builds the dashboard and serves
-it from FastAPI. Build and run it from the repository root:
+The repository includes a multi-stage `Dockerfile` that builds the React
+dashboard and serves it from FastAPI on `${PORT:-8000}` using the slim
+runtime dependencies in `requirements-deploy.txt` (default `hgb_q90` and
+statistical forecasters work out of the box without TensorFlow; see
+`requirements-ml.txt` if you need the optional `gru` model). Build and run
+from the repository root:
 
 ```bash
 docker build -t warmlambda .
 docker run --rm -p 8000:8000 warmlambda
 ```
 
-Open [http://localhost:8000](http://localhost:8000). The API health endpoint is
-available at [http://localhost:8000/health](http://localhost:8000/health).
+Open [http://localhost:8000](http://localhost:8000). The API health and
+readiness endpoint is available at
+[http://localhost:8000/health](http://localhost:8000/health). Logs stream to
+stdout with request IDs (`X-Request-ID`); set `LOG_LEVEL=DEBUG` for verbose
+diagnostics or `PORT` to override the listening port.
 
 For a separately hosted frontend, set `VITE_API_URL` to the public API URL at
-frontend build time and set `ALLOWED_ORIGINS` on the API to a comma-separated
-list of allowed frontend origins. When the dashboard is served by this image,
-same-origin requests are used automatically.
+frontend build time (`--build-arg VITE_API_URL=https://...`) and set
+`ALLOWED_ORIGINS` on the API to a comma-separated list of allowed frontend
+origins. When the dashboard is served by this image, same-origin requests are
+used automatically.
 
 ---
 

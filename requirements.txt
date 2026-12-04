@@ -6,7 +6,7 @@ fastapi
 uvicorn
 pydantic
 httpx
-tensorflow-cpu
+# Optional GRU model dependency is in requirements-ml.txt (tensorflow-cpu)
 scikit-learn
 joblib
 scipy

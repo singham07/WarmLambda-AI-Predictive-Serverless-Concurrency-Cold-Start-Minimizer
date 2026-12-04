@@ -8,7 +8,10 @@ and summary aggregation services for the WarmLambda AI API.
 from __future__ import annotations
 
 import csv
+import importlib.util
+import logging
 import math
+import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Optional
@@ -26,7 +29,11 @@ from backend.api.schemas import (
 )
 from backend.warmlambda.core.capacity import capacity_from_quantile, capacity_from_rate
 from backend.warmlambda.core.config import SimConfig
-from backend.warmlambda.core.forecaster_registry import get_forecaster
+from backend.warmlambda.core.forecaster_registry import (
+    MODEL_DIR,
+    default_model_name,
+    get_forecaster,
+)
 from backend.warmlambda.core.metrics import compute_metrics
 from backend.warmlambda.core.policies.base import Policy, SimState, TrafficHistory
 from backend.warmlambda.core.policies.fixed import FixedWarming
@@ -47,7 +54,32 @@ from backend.warmlambda.core.simulator import IntervalRecord, SimResult, simulat
 from backend.warmlambda.core.traffic import Request, generate_trace
 
 
-BENCHMARK_V2_CSV = Path(__file__).resolve().parents[2] / "results" / "benchmark_v2.csv"
+logger = logging.getLogger("warmlambda.api.services")
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
+_RESULTS_SUMMARY_CSV = _PROJECT_ROOT / "results" / "final_metrics.csv"
+BENCHMARK_V2_CSV = _PROJECT_ROOT / "results" / "benchmark_v2.csv"
+
+
+def collect_runtime_checks() -> dict[str, bool]:
+    """Return lightweight readiness checks for health and startup diagnostics."""
+    default_name = default_model_name()
+    default_model_path = MODEL_DIR / f"{default_name}.joblib"
+    gru_path = MODEL_DIR / "gru.keras"
+    has_tf = importlib.util.find_spec("tensorflow") is not None
+    has_azure_data = (
+        DEFAULT_DATA_DIR.is_dir()
+        and any(DEFAULT_DATA_DIR.glob("invocations_per_function_md.anon.d*.csv"))
+    )
+    return {
+        "static_ui": _STATIC_INDEX.is_file(),
+        "default_model": default_model_path.is_file(),
+        "hgb_model": (MODEL_DIR / "hgb.joblib").is_file(),
+        "gru_available": has_tf and gru_path.is_file(),
+        "results_summary": _RESULTS_SUMMARY_CSV.is_file(),
+        "benchmark_summary": BENCHMARK_V2_CSV.is_file(),
+        "azure_trace_data": has_azure_data,
+    }
 
 
 class WarmLambdaHybridPolicy(Policy):
@@ -418,7 +450,13 @@ def _execute_policy(
             model=model,
             epsilon=epsilon,
         )
-    except FileNotFoundError as error:
+    except (FileNotFoundError, RuntimeError) as error:
+        logger.warning(
+            "Policy initialization unavailable (policy=%s, model=%s): %s",
+            policy_name,
+            model,
+            error,
+        )
         raise HTTPException(status_code=503, detail=str(error)) from error
     result = simulate(trace, policy, cfg)
     raw_metrics = compute_metrics(result, cfg)
@@ -457,6 +495,7 @@ def _execute_policy(
 
 def run_single_simulation(req: RunRequest) -> dict[str, Any]:
     """Run one simulation scenario and return config, metrics, and intervals."""
+    started = time.perf_counter()
     cfg = build_config(req)
     trace = generate_trace(req.scenario, cfg, req.seed)
 
@@ -472,6 +511,18 @@ def run_single_simulation(req: RunRequest) -> dict[str, Any]:
         trace_source="synthetic scenario",
         trace_assumptions="NHPP arrivals generated from the selected synthetic rate function.",
         trace_metadata={"scenario": req.scenario},
+    )
+
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    logger.info(
+        "Completed /run scenario=%s policy=%s model=%s seed=%d duration_s=%.1f requests=%d elapsed_ms=%.1f",
+        req.scenario,
+        req.policy,
+        req.model,
+        req.seed,
+        cfg.duration_s,
+        len(trace),
+        elapsed_ms,
     )
 
     config_dict = {
@@ -495,6 +546,7 @@ def run_single_simulation(req: RunRequest) -> dict[str, Any]:
 
 def run_comparison(req: CompareRequest) -> dict[str, Any]:
     """Run multiple policies on the exact same trace and compare metrics."""
+    started = time.perf_counter()
     cfg = build_config(req)
     trace = generate_trace(req.scenario, cfg, req.seed)
 
@@ -515,6 +567,18 @@ def run_comparison(req: CompareRequest) -> dict[str, Any]:
             trace_metadata={"scenario": req.scenario},
         )
 
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    logger.info(
+        "Completed /compare scenario=%s policies=%s model=%s seed=%d duration_s=%.1f requests=%d elapsed_ms=%.1f",
+        req.scenario,
+        ",".join(req.policies),
+        req.model,
+        req.seed,
+        cfg.duration_s,
+        len(trace),
+        elapsed_ms,
+    )
+
     return {
         "scenario": req.scenario,
         "seed": req.seed,
@@ -524,6 +588,7 @@ def run_comparison(req: CompareRequest) -> dict[str, Any]:
 
 def run_real_trace_comparison(req: RealTraceRunRequest) -> dict[str, Any]:
     """Run selected policies against a local Azure Functions Trace function."""
+    started = time.perf_counter()
     minutes_per_day = req.end_minute - req.start_minute
     duration_s = (req.end_day - req.start_day + 1) * minutes_per_day * 60.0
     try:
@@ -535,8 +600,10 @@ def run_real_trace_comparison(req: RealTraceRunRequest) -> dict[str, Any]:
             minute_range=(req.start_minute, req.end_minute),
         )
     except FileNotFoundError as error:
+        logger.warning("Real trace dataset unavailable: %s", error)
         raise HTTPException(status_code=503, detail=str(error)) from error
     except KeyError as error:
+        logger.warning("Real trace function not found: %s", error)
         raise HTTPException(status_code=404, detail=str(error)) from error
 
     duration_files = discover_duration_files(DEFAULT_DATA_DIR)
@@ -587,6 +654,16 @@ def run_real_trace_comparison(req: RealTraceRunRequest) -> dict[str, Any]:
         )
         for policy_name in req.policies
     }
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    logger.info(
+        "Completed /api/real-trace/run function=%s days=%d-%d policies=%s requests=%d elapsed_ms=%.1f",
+        req.function_id[2][:8],
+        req.start_day,
+        req.end_day,
+        ",".join(req.policies),
+        len(trace),
+        elapsed_ms,
+    )
     return {
         "scenario": "azure_functions_trace_2019",
         "seed": req.seed,
@@ -606,6 +683,7 @@ def get_results_summary() -> dict[str, Any]:
     """Aggregate results/final_metrics.csv by scenario and policy (mean, std)."""
     csv_path = Path(__file__).resolve().parents[2] / "results" / "final_metrics.csv"
     if not csv_path.exists():
+        logger.warning("Summary CSV not found at %s", csv_path)
         raise HTTPException(
             status_code=404,
             detail="results/final_metrics.csv not found",
@@ -614,6 +692,7 @@ def get_results_summary() -> dict[str, Any]:
     try:
         df = pd.read_csv(csv_path)
     except Exception as exc:
+        logger.exception("Failed to read results summary CSV at %s", csv_path)
         raise HTTPException(
             status_code=500,
             detail=f"Failed to read results/final_metrics.csv: {exc}",
@@ -663,6 +742,7 @@ def get_benchmark_summary(
 ) -> dict[str, Any]:
     """Load benchmark-v2 rows and compute paired gap-closed confidence intervals."""
     if not csv_path.is_file():
+        logger.info("Benchmark summary CSV not present at %s", csv_path)
         raise HTTPException(
             status_code=404,
             detail=(
@@ -674,11 +754,13 @@ def get_benchmark_summary(
         with csv_path.open(newline="", encoding="utf-8") as handle:
             rows = list(csv.DictReader(handle))
     except OSError as error:
+        logger.exception("Failed to read benchmark-v2 CSV at %s", csv_path)
         raise HTTPException(
             status_code=500,
             detail=f"Failed to read benchmark-v2 CSV: {error}",
         ) from error
     if not rows:
+        logger.warning("Benchmark-v2 CSV at %s is empty", csv_path)
         raise HTTPException(
             status_code=404,
             detail=f"{csv_path} contains no benchmark rows.",
@@ -688,6 +770,7 @@ def get_benchmark_summary(
     try:
         return build_benchmark_summary_payload(rows)
     except (KeyError, ValueError) as error:
+        logger.exception("Failed to summarize benchmark-v2 rows from %s", csv_path)
         raise HTTPException(
             status_code=500,
             detail=f"Could not summarize benchmark-v2 rows: {error}",

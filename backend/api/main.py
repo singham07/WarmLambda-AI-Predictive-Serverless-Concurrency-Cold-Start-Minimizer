@@ -6,22 +6,30 @@ FastAPI application for WarmLambda AI.
 
 from __future__ import annotations
 
-import sys
+from contextlib import asynccontextmanager
 import csv
 import io
+import logging
 import os
 from pathlib import Path
+import platform
+import sys
+import time
+import uuid
 
 # Ensure workspace root is in sys.path when the API is launched directly.
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from backend.api.logging_config import configure_logging
 from backend.api.schemas import (
     DISCLAIMER,
     CompareRequest,
@@ -39,17 +47,65 @@ from backend.api.schemas import (
     SummaryResponse,
 )
 from backend.api.services import (
+    collect_runtime_checks,
     get_benchmark_summary,
     get_results_summary,
     run_comparison,
     run_real_trace_comparison,
     run_single_simulation,
 )
+from backend.warmlambda.core.forecaster_registry import (
+    default_model_name,
+    get_forecaster,
+)
+
+configure_logging()
+logger = logging.getLogger("warmlambda.api")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Run startup readiness checks and emit deployment diagnostics."""
+    checks = collect_runtime_checks()
+    default_model = default_model_name()
+    default_model_loaded = False
+    try:
+        get_forecaster(default_model)
+        default_model_loaded = True
+    except Exception as exc:
+        logger.error(
+            "Default forecaster %r failed to load at startup: %s",
+            default_model,
+            exc,
+        )
+
+    logger.info(
+        "WarmLambda API starting python=%s port=%s static_ui=%s default_model=%s(%s) "
+        "results_summary=%s gru_available=%s azure_trace_data=%s allowed_origins=%s",
+        platform.python_version(),
+        os.getenv("PORT", "8000"),
+        checks["static_ui"],
+        default_model,
+        "loaded" if default_model_loaded else "unavailable",
+        checks["results_summary"],
+        checks["gru_available"],
+        checks["azure_trace_data"],
+        ",".join(origins),
+    )
+    if not checks["static_ui"]:
+        logger.warning(
+            "Static dashboard not found at %s; serving JSON root message.",
+            static_dir / "index.html",
+        )
+    yield
+    logger.info("WarmLambda API shutting down cleanly.")
+
 
 app = FastAPI(
     title="WarmLambda AI API",
     description="Discrete-event serverless warm-capacity policy simulation and benchmarking API.",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 # Enable CORS for local web frontends and an optional deployed frontend.
@@ -76,6 +132,125 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    """Attach a request ID and log HTTP method, path, status, and duration."""
+    request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
+    request.state.request_id = request_id
+    started = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    response.headers["X-Request-ID"] = request_id
+
+    path = request.url.path
+    status_code = response.status_code
+    if path == "/health" and status_code < 400:
+        logger.debug(
+            "[%s] %s %s -> %d (%.1f ms)",
+            request_id,
+            request.method,
+            path,
+            status_code,
+            elapsed_ms,
+        )
+    elif status_code >= 500:
+        logger.error(
+            "[%s] %s %s -> %d (%.1f ms)",
+            request_id,
+            request.method,
+            path,
+            status_code,
+            elapsed_ms,
+        )
+    elif status_code >= 400:
+        logger.warning(
+            "[%s] %s %s -> %d (%.1f ms)",
+            request_id,
+            request.method,
+            path,
+            status_code,
+            elapsed_ms,
+        )
+    else:
+        logger.info(
+            "[%s] %s %s -> %d (%.1f ms)",
+            request_id,
+            request.method,
+            path,
+            status_code,
+            elapsed_ms,
+        )
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    request_id = getattr(request.state, "request_id", "-")
+    logger.warning(
+        "[%s] Validation failed on %s %s: %s",
+        request_id,
+        request.method,
+        request.url.path,
+        exc.errors(),
+    )
+    return JSONResponse(
+        status_code=422,
+        content={"detail": jsonable_encoder(exc.errors())},
+        headers={"X-Request-ID": request_id},
+    )
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(
+    request: Request, exc: HTTPException
+) -> JSONResponse:
+    request_id = getattr(request.state, "request_id", "-")
+    if exc.status_code >= 500:
+        logger.error(
+            "[%s] HTTP %d on %s %s: %s",
+            request_id,
+            exc.status_code,
+            request.method,
+            request.url.path,
+            exc.detail,
+        )
+    else:
+        logger.info(
+            "[%s] HTTP %d on %s %s: %s",
+            request_id,
+            exc.status_code,
+            request.method,
+            request.url.path,
+            exc.detail,
+        )
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail},
+        headers={"X-Request-ID": request_id},
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(
+    request: Request, _exc: Exception
+) -> JSONResponse:
+    request_id = getattr(request.state, "request_id", "-")
+    logger.exception(
+        "[%s] Unhandled exception on %s %s",
+        request_id,
+        request.method,
+        request.url.path,
+    )
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error", "request_id": request_id},
+        headers={"X-Request-ID": request_id},
+    )
+
+
 static_dir = Path(__file__).parent / "static"
 if static_dir.exists():
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
@@ -90,10 +265,23 @@ def serve_dashboard():
     return {"message": "WarmLambda API is running. Visit /docs for OpenAPI specs."}
 
 
+@app.get("/favicon.svg", include_in_schema=False)
+def serve_favicon():
+    """Serve the dashboard SVG favicon from the root path when built."""
+    favicon_file = static_dir / "favicon.svg"
+    if favicon_file.exists():
+        return FileResponse(favicon_file, media_type="image/svg+xml")
+    raise HTTPException(status_code=404, detail="Not Found")
+
+
 @app.get("/health", response_model=HealthResponse, tags=["System"])
 def health_check() -> HealthResponse:
-    """Return system operational status and assumptions disclaimer."""
-    return HealthResponse(status="ok", disclaimer=DISCLAIMER)
+    """Return system operational status, readiness checks, and assumptions disclaimer."""
+    return HealthResponse(
+        status="ok",
+        disclaimer=DISCLAIMER,
+        checks=collect_runtime_checks(),
+    )
 
 
 @app.get("/scenarios", response_model=ScenariosResponse, tags=["Scenarios"])
@@ -102,15 +290,15 @@ def get_scenarios() -> ScenariosResponse:
     scenarios = [
         ScenarioItem(
             name="moderate",
-            description="Base 3 req/s Â± 30 % sine wave with a 1200 s period.",
+            description="Base 3 req/s ± 30 % sine wave with a 1200 s period.",
         ),
         ScenarioItem(
             name="high_load",
-            description="Base 30 req/s with a linear ramp from 0.6Ã— to 1.4Ã— over the duration.",
+            description="Base 30 req/s with a linear ramp from 0.6× to 1.4× over the duration.",
         ),
         ScenarioItem(
             name="extreme",
-            description="Base 2 req/s with 3-6 random unpredictable spikes of 15Ã— lasting 30-120 s each.",
+            description="Base 2 req/s with 3-6 random unpredictable spikes of 15× lasting 30-120 s each.",
         ),
         ScenarioItem(
             name="periodic",
@@ -334,6 +522,7 @@ def get_benchmark_v2_summary() -> BenchmarkSummaryResponse:
 def serve_frontend_route(frontend_path: str):
     """Serve the single-page frontend for browser history routes."""
     frontend_routes = {"experiment-results", "method", "privacy", "terms"}
-    if frontend_path in frontend_routes and (static_dir / "index.html").exists():
+    clean_path = frontend_path.strip("/")
+    if clean_path in frontend_routes and (static_dir / "index.html").exists():
         return FileResponse(static_dir / "index.html")
-    return {"detail": "Not Found"}
+    raise HTTPException(status_code=404, detail="Not Found")

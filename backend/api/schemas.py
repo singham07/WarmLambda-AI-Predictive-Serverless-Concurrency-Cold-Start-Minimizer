@@ -53,6 +53,7 @@ class BaseResponse(BaseModel):
 
 class HealthResponse(BaseResponse):
     status: str = "ok"
+    checks: dict[str, bool] = Field(default_factory=dict)
 
 
 class ScenarioItem(BaseModel):
