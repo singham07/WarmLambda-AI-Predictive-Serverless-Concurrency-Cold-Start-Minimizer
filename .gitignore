@@ -42,6 +42,9 @@ results/*.csv
 !results/forecast_eval.csv
 !results/forecast_policy.csv
 
+# Public Azure Functions trace data (download locally; never commit)
+data/azure/
+
 # Node & frontend dependencies / build outputs
 node_modules/
 dist/

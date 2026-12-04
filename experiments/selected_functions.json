@@ -1,0 +1,189 @@
+{
+  "dataset": "Azure Functions Trace 2019",
+  "source": "Azure/AzurePublicDataset, dataset-functions-2019",
+  "day_files": 14,
+  "criteria": {
+    "steady": "minute-count CV at or below the 25th percentile; mean above the 25th percentile",
+    "diurnal": "lag-one-day Pearson autocorrelation >= max(0.5, 75th percentile), computed over corresponding hourly totals",
+    "bursty_sparse": "minute-count CV at or above the 75th percentile OR mean rate at or below the 25th percentile",
+    "high_volume": "mean invocation rate at or above the 90th percentile",
+    "priority": [
+      "high_volume",
+      "bursty_sparse",
+      "diurnal",
+      "steady"
+    ],
+    "tie_break": "function IDs in lexical order"
+  },
+  "functions_per_stratum": 5,
+  "selected": {
+    "steady": [
+      {
+        "HashOwner": "26b6b192384088a7fe5f8833c6b6f5fbf515a3efe0cad8b397055d2ddfa083fa",
+        "HashApp": "16d8b97e6aadada03f9805051f61da0894a37ade03bba5803164a109354a17e1",
+        "HashFunction": "961b5b0c3835f7595d26680566e12314e8125a06d2532ce1d6caaaf8ff5bfd37",
+        "mean_rate_rps": 0.01336475,
+        "coefficient_of_variation": 0.50045573,
+        "daily_autocorrelation": 0.31625251
+      },
+      {
+        "HashOwner": "04fe89d9b280f7d175b6388d81b920b94a1e805d96e88f8b576cb6eb41102136",
+        "HashApp": "ecc897a354e36301bea416ccb26d419c275bb0e9d47adfaa25aebdd2aa04e8a1",
+        "HashFunction": "90d70853914ae62a5866e67f391ee03c7f0060a0ad7485bdd6ae5460cf5b5310",
+        "mean_rate_rps": 0.01331763,
+        "coefficient_of_variation": 0.50286451,
+        "daily_autocorrelation": -0.09994938
+      },
+      {
+        "HashOwner": "04fe89d9b280f7d175b6388d81b920b94a1e805d96e88f8b576cb6eb41102136",
+        "HashApp": "ecc897a354e36301bea416ccb26d419c275bb0e9d47adfaa25aebdd2aa04e8a1",
+        "HashFunction": "c63052a2a2319decf8e887ba67d29d25efc2d3aa936a54e79871a61c27084941",
+        "mean_rate_rps": 0.01325728,
+        "coefficient_of_variation": 0.50897238,
+        "daily_autocorrelation": -0.02684278
+      },
+      {
+        "HashOwner": "45f280a2b1484a6469f27604b93e7869caeff870c976e585ea86437b38a5b558",
+        "HashApp": "5a69c1744be54e038f8bc580c86647cd2544899506bda9a8ca920c1070c8221b",
+        "HashFunction": "5a39ac070d97c3e0d9ce3fc514ad7f5a0a5276c2487e47c07bc8977f7a7d7635",
+        "mean_rate_rps": 0.01304977,
+        "coefficient_of_variation": 0.53226968,
+        "daily_autocorrelation": 0.46858363
+      },
+      {
+        "HashOwner": "147870489e3fa584f434302bb8e58b2dcf966495d05f3e2fb10dae831034dfc4",
+        "HashApp": "89be900740fc9bd9bc50161d1cb5a2b942bd2969a8814170bd9b5a3dbc97e7c2",
+        "HashFunction": "c4d2a4cbadeabf7a7d655bb73d920bfcf799a6a27d6dc79624b9198cfc5d715e",
+        "mean_rate_rps": 0.01293981,
+        "coefficient_of_variation": 0.53728264,
+        "daily_autocorrelation": 0.40805114
+      }
+    ],
+    "diurnal": [
+      {
+        "HashOwner": "00120a3b2acd94c5dab17ee482c500a76294c4e54fe32eb88fb71125f68f27b7",
+        "HashApp": "c0134af7b3a6bc2bfda019593f4344e33afc810a4b3c3cfc6b2574ba33addca7",
+        "HashFunction": "ce0d57fc5c3d9c3cd7bbc0d563fd2f356a45ee2be752275e32ec65c23a4e6737",
+        "mean_rate_rps": 6.944e-05,
+        "coefficient_of_variation": 21.49086185,
+        "daily_autocorrelation": 1.0
+      },
+      {
+        "HashOwner": "006eb2eba6b6c544d2bad57bd18288fcc336b06130b981fb0afd06ea6f4198db",
+        "HashApp": "5453ecc70e299bfd1b5626f132b8c269d7476119ef6b56be72bb3d3afe870bef",
+        "HashFunction": "fdb66b8451566d8d65896e879e52fca3e1cb9b8169521088e37d09327c5a6836",
+        "mean_rate_rps": 6.944e-05,
+        "coefficient_of_variation": 15.45962483,
+        "daily_autocorrelation": 1.0
+      },
+      {
+        "HashOwner": "0079a2b2625577509000bad1ddb9b9f0d7e0467d3708af9ade767848f3d3a9f6",
+        "HashApp": "bfc67825e61abed036b01d59edb303f44b352a4ff2c26b399b4ec3ee5272ad3e",
+        "HashFunction": "1f49b41ae40972594385b1dabc8b729a601841ab9f5693094c00b32258b3d49b",
+        "mean_rate_rps": 1.157e-05,
+        "coefficient_of_variation": 37.93415348,
+        "daily_autocorrelation": 1.0
+      },
+      {
+        "HashOwner": "0079a2b2625577509000bad1ddb9b9f0d7e0467d3708af9ade767848f3d3a9f6",
+        "HashApp": "bfc67825e61abed036b01d59edb303f44b352a4ff2c26b399b4ec3ee5272ad3e",
+        "HashFunction": "65d79c68cac936d42c128c725ee3e7162c658845c7a15a94897ef5707d48ac81",
+        "mean_rate_rps": 1.157e-05,
+        "coefficient_of_variation": 37.93415348,
+        "daily_autocorrelation": 1.0
+      },
+      {
+        "HashOwner": "009b5505cb39fb90e971bdc8a1acfc98e9544683031cf81715d7dabfdc8340e2",
+        "HashApp": "a11a4eaccac7c857077d879657c331ddc3b84001dc76def2257b0d3061643f1f",
+        "HashFunction": "f8a492b0f3236d8ffea5acc316b313cdbb7730896ed100d02a3c21a303b0b0ab",
+        "mean_rate_rps": 1.157e-05,
+        "coefficient_of_variation": 37.93415348,
+        "daily_autocorrelation": 1.0
+      }
+    ],
+    "bursty_sparse": [
+      {
+        "HashOwner": "0001edd756889b6f8ad48f9d7c03fe42d5bc3deabed9d77751d6fb55f6653ff7",
+        "HashApp": "4c5c62b1da65cdd9c5e987a8235ab3b3a74d7229603100326c1cb4096ff4a668",
+        "HashFunction": "16330433665207657c499cba276f4d73a74b12c2b1b2d1925e38f6e3ce62e3cf",
+        "mean_rate_rps": 8.3e-07,
+        "coefficient_of_variation": 141.98239327,
+        "daily_autocorrelation": -0.0212766
+      },
+      {
+        "HashOwner": "0037e30b230668c167bc4640aac4b44ab74d46567a808c056ea357cec0fd3201",
+        "HashApp": "c5db13429290c60d206a9ee1072a99420413b8f059f26a7af53d8bca6d8f92f2",
+        "HashFunction": "8d642dcc10d54dd2c470b8ba73e258063e07cfca1da8301659944ae17a0bd47c",
+        "mean_rate_rps": 8.3e-07,
+        "coefficient_of_variation": 141.98239327,
+        "daily_autocorrelation": -0.0212766
+      },
+      {
+        "HashOwner": "005614ba51c3e620f8a2fe69b2c252eb3aa07711c3d0e7a0eb4729f70bea70d9",
+        "HashApp": "0c48f381c7767a2f880d47da7da4f4fd851c9e51f87039e688c7ff5256f3f0aa",
+        "HashFunction": "4c530b43ef014ac9a2425db6f9719765385d194145477570e554b42f7e0d6f5f",
+        "mean_rate_rps": 8.3e-07,
+        "coefficient_of_variation": 141.98239327,
+        "daily_autocorrelation": -0.0212766
+      },
+      {
+        "HashOwner": "005614ba51c3e620f8a2fe69b2c252eb3aa07711c3d0e7a0eb4729f70bea70d9",
+        "HashApp": "0c48f381c7767a2f880d47da7da4f4fd851c9e51f87039e688c7ff5256f3f0aa",
+        "HashFunction": "c80479d169524bcb4b416eb293b87f89fd89ce47dc68bdb9659d64777a47c455",
+        "mean_rate_rps": 8.3e-07,
+        "coefficient_of_variation": 141.98239327,
+        "daily_autocorrelation": -0.0212766
+      },
+      {
+        "HashOwner": "006d9af91e9d4129d770bea2dd5bb9439431119331c4b3e9449af349f21446a2",
+        "HashApp": "350d494d3b3caa2dd7d5da566fb97ecd2f4c15d291931d92920f660c4c96b38a",
+        "HashFunction": "f55d15cb163940a6a55225bd0a011f14781549d560358e59cf028236f1fbf797",
+        "mean_rate_rps": 8.3e-07,
+        "coefficient_of_variation": 141.98239327,
+        "daily_autocorrelation": -0.0212766
+      }
+    ],
+    "high_volume": [
+      {
+        "HashOwner": "49d849c758f4ae2d7ce7b13ad4e65694268498be0e5f50b86b9a2d38bde6c023",
+        "HashApp": "94409f2485ebd997a61cbd06906595e4f3ef1846ed7406f9e3fa03cfa4d5060a",
+        "HashFunction": "8203ff88388384a6f9ed28664e8e9484119ff340cb7dc0811a15194b3a507f0e",
+        "mean_rate_rps": 1391.97101769,
+        "coefficient_of_variation": 0.10411784,
+        "daily_autocorrelation": -0.19019833
+      },
+      {
+        "HashOwner": "104f438d72947b49216b97034e44c8f80e90b58c41c08afdad10f25a6eb1af7d",
+        "HashApp": "734bb9a04a1d2e6917f75e46c093a6c95d114970e624b9975b98bad86c12f14b",
+        "HashFunction": "5315be05fc3b21a3f483ed0759bce825764dcf8a762623a1d94ff63f9d9ce4cc",
+        "mean_rate_rps": 981.5947834,
+        "coefficient_of_variation": 0.04680373,
+        "daily_autocorrelation": 0.55665628
+      },
+      {
+        "HashOwner": "c3d8abdce5a2d6cc74e33081a4105ffb31d36f5c224f0aa6f7d27c9f578bc23d",
+        "HashApp": "4b75f2532af503341fd11268d543ad0119dd2e8950a022f2851b4a5d0c8a5e0a",
+        "HashFunction": "dd833bb70b3a57caaa6b4e4560975d9ba5a77fd0151e13d1b5f30b4f6c381d5c",
+        "mean_rate_rps": 744.65461062,
+        "coefficient_of_variation": 0.70109221,
+        "daily_autocorrelation": 0.59527275
+      },
+      {
+        "HashOwner": "ffdd3d1c6a84caf0b741293bfac9d0d9c6445b53dfc29417d196981d0bb1192a",
+        "HashApp": "228ef3c9f06cde19b4382e39c9339cc9b62b521ae71d70ed02d775df20529a43",
+        "HashFunction": "93d4c31373200d74272af6e0feb443ea1206b83034d563ad7bc934e89b12e170",
+        "mean_rate_rps": 278.36542411,
+        "coefficient_of_variation": 0.11574763,
+        "daily_autocorrelation": 0.15064641
+      },
+      {
+        "HashOwner": "ffdd3d1c6a84caf0b741293bfac9d0d9c6445b53dfc29417d196981d0bb1192a",
+        "HashApp": "228ef3c9f06cde19b4382e39c9339cc9b62b521ae71d70ed02d775df20529a43",
+        "HashFunction": "063ba6f3c1d425f6f5c3bde3b9ba1eba7c6d81c57fd794860338638212d30dfb",
+        "mean_rate_rps": 254.07369874,
+        "coefficient_of_variation": 0.10422947,
+        "daily_autocorrelation": 0.14755259
+      }
+    ]
+  }
+}

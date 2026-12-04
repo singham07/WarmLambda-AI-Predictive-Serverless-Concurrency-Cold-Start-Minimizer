@@ -46,6 +46,41 @@ The realistic experiment adds `scheduled_bursts` and `daily_cycle`. It uses
 forecaster is given the known cycle as a stated assumption: 600 seconds for
 `scheduled_bursts` and 1800 seconds for `daily_cycle`.
 
+## 2.1 Azure Functions Trace 2019
+
+The optional real-workload loader in
+[`backend/warmlambda/core/real_traces.py`](../backend/warmlambda/core/real_traces.py)
+reads the public Azure Functions Trace 2019 archive from
+[Azure/AzurePublicDataset](https://github.com/Azure/AzurePublicDataset). Its
+invocation files are `invocations_per_function_md.anon.d01.csv` through
+`d14.csv`; each row has `HashOwner`, `HashApp`, `HashFunction`, `Trigger`,
+then minute-count columns `1` through `1440`. Function identity is the
+three-field tuple `(HashOwner, HashApp, HashFunction)`. The paired
+`function_durations_percentiles.anon.dNN.csv` files provide `Average` in
+milliseconds and weighted percentiles of 30-second execution-time averages.
+
+Each minute's recorded count is preserved and expanded into independent,
+uniformly distributed arrival times within that minute. A fixed seed makes
+the placement reproducible. The per-day `Average` duration is converted from
+milliseconds to seconds; when available, the 25th/75th percentile range is
+used to approximate the lognormal spread. Missing duration data uses a
+lognormal distribution with mean `0.2 s` and sigma `0.5`. Install the
+CC-BY-licensed dataset locally under `data/azure/` (download link and missing
+data diagnostic are provided by the loader); it is intentionally not tracked.
+For example, `generate_trace(("owner-hash", "app-hash", "function-hash"),
+(1, 3), seed=42)` returns `list[Request]` for days 1 through 3, with each
+day starting 86,400 simulated seconds after the previous day.
+
+To select and record a reproducible sample of five functions from each
+workload stratum, run `python -m experiments.select_functions`. Its committed
+manifest, [`experiments/selected_functions.json`](../experiments/selected_functions.json),
+records the selected hashed IDs and metrics. The criteria are low minute-count
+coefficient of variation for steady functions, high lag-one-day autocorrelation
+of hourly totals for diurnal functions, high variation or low mean rate for
+bursty/sparse functions, and top-decile mean rate for high-volume functions.
+The selection uses the full 14-day trace; correlations use matching hourly
+totals on adjacent days.
+
 ## 3. Policy Assumptions and Capacity Quantiles
 
 The `wl_littles_law` baseline uses Little's Law from queueing theory:

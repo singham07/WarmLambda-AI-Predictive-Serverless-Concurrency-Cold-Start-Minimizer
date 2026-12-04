@@ -20,6 +20,8 @@ While the simulator takes inspiration from AWS Lambda container lifecycles, it i
    - Execution times in the simulator follow a unimodal log-normal distribution. Real-world serverless execution durations are often multimodal, displaying distinct clusters corresponding to database connection pool hits, cache misses, network timeouts, or payload size variations.
 6. **Abstract Cost Modeling**:
    - The simulator applies uniform dimensionless weights (`warm_cost_weight = 1.0`, `busy_cost_weight = 1.0`) per instance-second. Commercial cloud billing involves millisecond-granularity metering, memory allocation tiers (128 MB to 10 GB), per-request charges ($0.20 per 1M requests), Provisioned Concurrency pricing tiers, and egress data transfer costs.
+7. **Minute-Resolution Public Traces**:
+   - The Azure Functions Trace 2019 invocation counts are aggregated by minute. Expanding each minute's total with uniform arrival times is a deterministic-seed approximation, not an observed within-minute arrival pattern. Minute resolution hides sub-minute bursts and can understate synchronized arrivals, queueing, and cold-start pressure. Duration percentiles in the dataset describe weighted 30-second averages rather than individual invocations, so the inferred execution-time spread is approximate.
 
 ---
 

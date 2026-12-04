@@ -52,7 +52,7 @@ cd warmlambda
 ```
 
 ### 2. Set Up Python Environment
-```bash
+```bash 
 # Create and activate virtual environment
 python -m venv .venv
 
