@@ -17,7 +17,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from fastapi import FastAPI, status
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -26,17 +26,25 @@ from backend.api.schemas import (
     DISCLAIMER,
     CompareRequest,
     CompareResponse,
+    BenchmarkSummaryResponse,
     HealthResponse,
     PoliciesResponse,
     PolicyItem,
     PolicyRunResult,
     RunRequest,
     RunResponse,
+    RealTraceRunRequest,
     ScenarioItem,
     ScenariosResponse,
     SummaryResponse,
 )
-from backend.api.services import build_capacity_plan, get_results_summary, run_comparison, run_single_simulation
+from backend.api.services import (
+    get_benchmark_summary,
+    get_results_summary,
+    run_comparison,
+    run_real_trace_comparison,
+    run_single_simulation,
+)
 
 app = FastAPI(
     title="WarmLambda AI API",
@@ -223,6 +231,7 @@ def run_simulation(req: RunRequest) -> RunResponse:
     sim_data = run_single_simulation(req)
     return RunResponse(
         config=sim_data["config"],
+        assumption_set=sim_data["assumption_set"],
         metrics=sim_data["metrics"],
         intervals=sim_data["intervals"],
         capacity_plan=sim_data["capacity_plan"],
@@ -240,6 +249,7 @@ def compare_policies(req: CompareRequest) -> CompareResponse:
         pol_name: PolicyRunResult(
             metrics=data["metrics"],
             active_forecaster=data["active_forecaster"],
+            assumption_set=data["assumption_set"],
             intervals=data["intervals"],
             capacity_plan=data["capacity_plan"],
             summary=data["summary"],
@@ -251,6 +261,28 @@ def compare_policies(req: CompareRequest) -> CompareResponse:
         scenario=comp_data["scenario"],
         seed=comp_data["seed"],
         results=results_map,
+        trace_metadata=comp_data.get("trace_metadata", {}),
+        disclaimer=DISCLAIMER,
+    )
+
+
+@app.post(
+    "/api/real-trace/run",
+    response_model=CompareResponse,
+    tags=["Simulation"],
+)
+def run_real_trace(req: RealTraceRunRequest) -> CompareResponse:
+    """Run selected policies against a local Azure Functions Trace function."""
+    data = run_real_trace_comparison(req)
+    results = {
+        policy_name: PolicyRunResult(**policy_result)
+        for policy_name, policy_result in data["results"].items()
+    }
+    return CompareResponse(
+        scenario=data["scenario"],
+        seed=data["seed"],
+        results=results,
+        trace_metadata=data["trace_metadata"],
         disclaimer=DISCLAIMER,
     )
 
@@ -288,6 +320,17 @@ def get_summary() -> SummaryResponse:
     """Return aggregated benchmark metrics (mean, std) from results/final_metrics.csv."""
     summary_data = get_results_summary()
     return SummaryResponse(summary=summary_data, disclaimer=DISCLAIMER)
+
+
+@app.get(
+    "/api/benchmark/summary",
+    response_model=BenchmarkSummaryResponse,
+    tags=["Results"],
+)
+def get_benchmark_v2_summary() -> BenchmarkSummaryResponse:
+    """Return paired gap-closed estimates and bootstrap CIs for benchmark v2."""
+    summary_data = get_benchmark_summary()
+    return BenchmarkSummaryResponse(**summary_data, disclaimer=DISCLAIMER)
 
 
 @app.get("/{frontend_path:path}", include_in_schema=False)

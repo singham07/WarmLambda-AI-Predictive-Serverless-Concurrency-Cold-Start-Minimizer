@@ -7,14 +7,23 @@ and summary aggregation services for the WarmLambda AI API.
 
 from __future__ import annotations
 
+import csv
 import math
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Optional
 
 import pandas as pd
 from fastapi import HTTPException
+from scipy.stats import poisson
 
-from backend.api.schemas import CapacityPlanPoint, CompareRequest, IntervalPoint, RunRequest
+from backend.api.schemas import (
+    CapacityPlanPoint,
+    CompareRequest,
+    IntervalPoint,
+    RealTraceRunRequest,
+    RunRequest,
+)
 from backend.warmlambda.core.capacity import capacity_from_quantile, capacity_from_rate
 from backend.warmlambda.core.config import SimConfig
 from backend.warmlambda.core.forecaster_registry import get_forecaster
@@ -27,8 +36,18 @@ from backend.warmlambda.core.policies.oracle import Oracle
 from backend.warmlambda.core.policies.reactive import Reactive
 from backend.warmlambda.core.policies.scheduled import Scheduled
 from backend.warmlambda.core.policies.target_tracking import TargetTracking
-from backend.warmlambda.core.simulator import SimResult, simulate
+from backend.warmlambda.core.real_traces import (
+    DEFAULT_DATA_DIR,
+    DEFAULT_MEAN_EXEC_S,
+    discover_duration_files,
+    generate_trace as generate_real_trace,
+    load_duration_stats,
+)
+from backend.warmlambda.core.simulator import IntervalRecord, SimResult, simulate
 from backend.warmlambda.core.traffic import Request, generate_trace
+
+
+BENCHMARK_V2_CSV = Path(__file__).resolve().parents[2] / "results" / "benchmark_v2.csv"
 
 
 class WarmLambdaHybridPolicy(Policy):
@@ -129,17 +148,26 @@ class WarmLambdaHybridPolicy(Policy):
         return max(0, min(self.cfg.max_instances, target))
 
 
-def build_config(req: RunRequest | CompareRequest) -> SimConfig:
+def build_config(
+    req: RunRequest | CompareRequest | RealTraceRunRequest,
+    *,
+    duration_s: float | None = None,
+    mean_exec_s: float | None = None,
+) -> SimConfig:
     """Build a SimConfig applying any requested overrides."""
     kwargs: dict[str, Any] = {}
     if req.decision_interval_s is not None:
         kwargs["decision_interval_s"] = req.decision_interval_s
     if req.init_time_s is not None:
         kwargs["init_time_s"] = req.init_time_s
-    if req.mean_exec_s is not None:
-        kwargs["mean_exec_s"] = req.mean_exec_s
-    if req.duration_s is not None:
-        kwargs["duration_s"] = req.duration_s
+    requested_mean_exec_s = (
+        mean_exec_s if mean_exec_s is not None else req.mean_exec_s
+    )
+    if requested_mean_exec_s is not None:
+        kwargs["mean_exec_s"] = requested_mean_exec_s
+    requested_duration = duration_s or getattr(req, "duration_s", None)
+    if requested_duration is not None:
+        kwargs["duration_s"] = requested_duration
     if req.idle_timeout_s is not None:
         kwargs["idle_timeout_s"] = req.idle_timeout_s
     if req.max_instances is not None:
@@ -230,6 +258,7 @@ def downsample_intervals(
                 t=rec.t,
                 arrivals_in_window=rec.arrivals_in_window,
                 forecast_rate=fc_rate,
+                predicted_q90_requests=_forecast_q90_requests(rec),
                 target=rec.target,
                 ready=rec.ready,
                 busy=rec.busy,
@@ -259,9 +288,12 @@ def build_capacity_plan(
     points: list[CapacityPlanPoint] = []
     for offset in range(0, len(records), group_size):
         group = records[offset:offset + group_size]
+        q90_values = [_forecast_q90_requests(item) for item in group]
+
         def average(values: list[float | None]) -> float | None:
             present = [value for value in values if value is not None]
             return sum(present) / len(present) if present else None
+
         points.append(CapacityPlanPoint(
             t_start=group[0].t_start,
             t_end=group[-1].t_end,
@@ -269,6 +301,11 @@ def build_capacity_plan(
             predicted_requests=(
                 sum(item.predicted_requests for item in group if item.predicted_requests is not None)
                 if any(item.predicted_requests is not None for item in group) else None
+            ),
+            predicted_q90_requests=(
+                sum(value for value in q90_values if value is not None)
+                if any(value is not None for value in q90_values)
+                else None
             ),
             recommended_warm_instances=round(sum(item.recommended_warm for item in group) / len(group)),
             ready_instances=round(sum(item.ready_instances for item in group) / len(group)),
@@ -282,13 +319,43 @@ def build_capacity_plan(
     return points, resolution * group_size
 
 
+def _forecast_q90_requests(record: IntervalRecord) -> float | None:
+    """Return a q90 request-count forecast from the active predictor."""
+    if record.forecast_rate is None:
+        return None
+    forecast_mean = max(
+        0.0,
+        float(record.forecast_rate) * max(0.0, record.t_end - record.t_start),
+    )
+    return float(poisson.ppf(0.9, forecast_mean))
+
+
+def _forecast_q90_method(model: str) -> str:
+    if model == "hgb_q90":
+        return (
+            "Poisson q90 treats the hgb_q90 rate output as the Poisson mean; "
+            "this is an exploratory, potentially conservative diagnostic, "
+            "not a calibrated predictive interval."
+        )
+    return (
+        "Poisson q90 from the selected point forecast, assuming independent "
+        "Poisson arrivals per window; empirical coverage is not guaranteed."
+    )
+
+
 def build_plan_summary(
     result: SimResult,
     metrics: dict[str, Any],
     cfg: SimConfig,
+    model: str = "ewma",
 ) -> dict[str, Any]:
     """Return plain-number capacity-plan summary values."""
     plans = result.intervals
+    forecast_pairs = [
+        (item.observed_requests, prediction)
+        for item in plans
+        if (prediction := _forecast_q90_requests(item)) is not None
+    ]
     return {
         "total_cold_starts": int(metrics["cold_start_count"]),
         "cold_start_rate": float(metrics["cold_start_rate"]) if not math.isnan(metrics["cold_start_rate"]) else None,
@@ -305,6 +372,107 @@ def build_plan_summary(
             )) * 2
             for item in plans
         )),
+        "forecast_q90_coverage": (
+            sum(actual <= predicted for actual, predicted in forecast_pairs)
+            / len(forecast_pairs)
+            if forecast_pairs else None
+        ),
+        "forecast_q90_windows": len(forecast_pairs),
+        "forecast_q90_method": _forecast_q90_method(model),
+    }
+
+
+def build_assumption_set(
+    cfg: SimConfig,
+    *,
+    policy_name: str,
+    model: str,
+    active_forecaster: str | None,
+    seed: int,
+    trace_source: str,
+    trace_assumptions: str,
+    trace_metadata: dict[str, Any],
+    headroom: float,
+    epsilon: float,
+    warm_budget: int | None,
+) -> dict[str, Any]:
+    """Describe the exact simulator and workload assumptions for one run."""
+    return {
+        "label": "SIMULATED",
+        "seed": seed,
+        "trace_source": trace_source,
+        "trace_assumptions": trace_assumptions,
+        "trace_metadata": trace_metadata,
+        "policy": policy_name,
+        "requested_forecaster": model,
+        "active_forecaster": active_forecaster,
+        "headroom": headroom,
+        "epsilon": epsilon,
+        "warm_budget": warm_budget,
+        "configuration": asdict(cfg),
+        "cost_units": "dimensionless instance-time units; not provider dollars",
+        "q90_method": _forecast_q90_method(model),
+    }
+
+
+def _execute_policy(
+    trace: list[Request],
+    cfg: SimConfig,
+    *,
+    policy_name: str,
+    fixed_n: int | None,
+    headroom: float,
+    warm_budget: int | None,
+    model: str,
+    epsilon: float,
+    seed: int,
+    trace_source: str,
+    trace_assumptions: str,
+    trace_metadata: dict[str, Any],
+) -> dict[str, Any]:
+    policy, forecast_tracker = instantiate_policy(
+        policy_name=policy_name,
+        trace=trace,
+        cfg=cfg,
+        fixed_n=fixed_n,
+        headroom=headroom,
+        warm_budget=warm_budget,
+        model=model,
+        epsilon=epsilon,
+    )
+    result = simulate(trace, policy, cfg)
+    raw_metrics = compute_metrics(result, cfg)
+    metrics = sanitize_metrics(raw_metrics)
+    intervals = downsample_intervals(
+        raw_intervals=result.intervals,
+        forecast_tracker=forecast_tracker,
+        max_points=500,
+    )
+    capacity_plan, plan_resolution_s = build_capacity_plan(result, cfg)
+    summary = build_plan_summary(result, raw_metrics, cfg, model)
+    active_forecaster = getattr(
+        getattr(policy, "forecaster", None), "name", None
+    )
+    return {
+        "metrics": metrics,
+        "active_forecaster": active_forecaster,
+        "assumption_set": build_assumption_set(
+            cfg,
+            policy_name=policy_name,
+            model=model,
+            active_forecaster=active_forecaster,
+            seed=seed,
+            trace_source=trace_source,
+            trace_assumptions=trace_assumptions,
+            trace_metadata=trace_metadata,
+            headroom=headroom,
+            epsilon=epsilon,
+            warm_budget=warm_budget,
+        ),
+        "intervals": intervals,
+        "capacity_plan": capacity_plan,
+        "summary": summary,
+        "plan_resolution_s": plan_resolution_s,
     }
 
 
@@ -313,28 +481,20 @@ def run_single_simulation(req: RunRequest) -> dict[str, Any]:
     cfg = build_config(req)
     trace = generate_trace(req.scenario, cfg, req.seed)
 
-    policy, forecast_tracker = instantiate_policy(
+    policy_result = _execute_policy(
+        trace,
+        cfg,
         policy_name=req.policy,
-        trace=trace,
-        cfg=cfg,
         fixed_n=req.fixed_n,
         headroom=req.headroom,
         warm_budget=req.warm_budget,
         model=req.model,
         epsilon=req.epsilon,
+        seed=req.seed,
+        trace_source="synthetic scenario",
+        trace_assumptions="NHPP arrivals generated from the selected synthetic rate function.",
+        trace_metadata={"scenario": req.scenario},
     )
-
-    result = simulate(trace, policy, cfg)
-    raw_metrics = compute_metrics(result, cfg)
-    metrics = sanitize_metrics(raw_metrics)
-
-    intervals = downsample_intervals(
-        raw_intervals=result.intervals,
-        forecast_tracker=forecast_tracker,
-        max_points=500,
-    )
-    capacity_plan, plan_resolution_s = build_capacity_plan(result, cfg)
-    summary = build_plan_summary(result, raw_metrics, cfg)
 
     config_dict = {
         "duration_s": cfg.duration_s,
@@ -346,20 +506,14 @@ def run_single_simulation(req: RunRequest) -> dict[str, Any]:
         "concurrency_per_instance": cfg.concurrency_per_instance,
         "decision_interval_s": cfg.decision_interval_s,
         "lead_time_s": cfg.lead_time_s,
-        "active_forecaster": getattr(
-            getattr(policy, "forecaster", None), "name", None
-        ),
+        "active_forecaster": policy_result["active_forecaster"],
         "warm_cost_weight": cfg.warm_cost_weight,
         "busy_cost_weight": cfg.busy_cost_weight,
     }
 
     return {
         "config": config_dict,
-        "metrics": metrics,
-        "intervals": intervals,
-        "capacity_plan": capacity_plan,
-        "summary": summary,
-        "plan_resolution_s": plan_resolution_s,
+        **policy_result,
     }
 
 
@@ -371,44 +525,106 @@ def run_comparison(req: CompareRequest) -> dict[str, Any]:
     results: dict[str, Any] = {}
 
     for pol_name in req.policies:
-        policy, forecast_tracker = instantiate_policy(
+        results[pol_name] = _execute_policy(
+            trace,
+            cfg,
             policy_name=pol_name,
-            trace=trace,
-            cfg=cfg,
             fixed_n=req.fixed_n,
             headroom=req.headroom,
             warm_budget=req.warm_budget,
             model=req.model,
             epsilon=req.epsilon,
+            seed=req.seed,
+            trace_source="synthetic scenario",
+            trace_assumptions="NHPP arrivals generated from the selected synthetic rate function.",
+            trace_metadata={"scenario": req.scenario},
         )
-
-        result = simulate(trace, policy, cfg)
-        raw_metrics = compute_metrics(result, cfg)
-        metrics = sanitize_metrics(raw_metrics)
-
-        intervals = downsample_intervals(
-            raw_intervals=result.intervals,
-            forecast_tracker=forecast_tracker,
-            max_points=500,
-        )
-        capacity_plan, plan_resolution_s = build_capacity_plan(result, cfg)
-        summary = build_plan_summary(result, raw_metrics, cfg)
-
-        results[pol_name] = {
-            "metrics": metrics,
-            "active_forecaster": getattr(
-                getattr(policy, "forecaster", None), "name", None
-            ),
-            "intervals": intervals,
-            "capacity_plan": capacity_plan,
-            "summary": summary,
-            "plan_resolution_s": plan_resolution_s,
-        }
 
     return {
         "scenario": req.scenario,
         "seed": req.seed,
         "results": results,
+    }
+
+
+def run_real_trace_comparison(req: RealTraceRunRequest) -> dict[str, Any]:
+    """Run selected policies against a local Azure Functions Trace function."""
+    minutes_per_day = req.end_minute - req.start_minute
+    duration_s = (req.end_day - req.start_day + 1) * minutes_per_day * 60.0
+    try:
+        trace = generate_real_trace(
+            req.function_id,
+            (req.start_day, req.end_day),
+            seed=req.seed,
+            data_dir=DEFAULT_DATA_DIR,
+            minute_range=(req.start_minute, req.end_minute),
+        )
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+    duration_files = discover_duration_files(DEFAULT_DATA_DIR)
+    daily_means: list[float] = []
+    for day in range(req.start_day, req.end_day + 1):
+        duration_path = duration_files.get(day)
+        if duration_path is None:
+            continue
+        stats = load_duration_stats(duration_path, {req.function_id})
+        if req.function_id in stats:
+            daily_means.append(stats[req.function_id][0])
+    if req.mean_exec_s is not None:
+        mean_exec_s = req.mean_exec_s
+    elif daily_means:
+        mean_exec_s = sum(daily_means) / len(daily_means)
+    else:
+        mean_exec_s = DEFAULT_MEAN_EXEC_S
+    cfg = build_config(
+        req,
+        duration_s=duration_s,
+        mean_exec_s=mean_exec_s,
+    )
+    trace_assumptions = (
+        "Azure Functions Trace 2019 minute counts are expanded uniformly "
+        "within each minute using the supplied seed; duration statistics are "
+        "used when available, otherwise the documented lognormal fallback applies."
+    )
+    results = {
+        policy_name: _execute_policy(
+            trace,
+            cfg,
+            policy_name=policy_name,
+            fixed_n=req.fixed_n,
+            headroom=req.headroom,
+            warm_budget=req.warm_budget,
+            model=req.model,
+            epsilon=req.epsilon,
+            seed=req.seed,
+            trace_source="Azure Functions Trace 2019",
+            trace_assumptions=trace_assumptions,
+            trace_metadata={
+                "function_id": list(req.function_id),
+                "start_day": req.start_day,
+                "end_day": req.end_day,
+                "start_minute": req.start_minute,
+                "end_minute": req.end_minute,
+                "request_count": len(trace),
+            },
+        )
+        for policy_name in req.policies
+    }
+    return {
+        "scenario": "azure_functions_trace_2019",
+        "seed": req.seed,
+        "results": results,
+        "trace_metadata": {
+            "function_id": list(req.function_id),
+            "start_day": req.start_day,
+            "end_day": req.end_day,
+            "start_minute": req.start_minute,
+            "end_minute": req.end_minute,
+            "request_count": len(trace),
+        },
     }
 
 
@@ -467,3 +683,39 @@ def get_results_summary() -> dict[str, Any]:
             }
 
     return summary_tree
+
+
+def get_benchmark_summary(
+    csv_path: Path = BENCHMARK_V2_CSV,
+) -> dict[str, Any]:
+    """Load benchmark-v2 rows and compute paired gap-closed confidence intervals."""
+    if not csv_path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"{csv_path} not found; run python -m "
+                "experiments.run_benchmark_v2 first."
+            ),
+        )
+    try:
+        with csv_path.open(newline="", encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
+    except OSError as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to read benchmark-v2 CSV: {error}",
+        ) from error
+    if not rows:
+        raise HTTPException(
+            status_code=404,
+            detail=f"{csv_path} contains no benchmark rows.",
+        )
+    from experiments.summarize_benchmark_v2 import build_benchmark_summary_payload
+
+    try:
+        return build_benchmark_summary_payload(rows)
+    except (KeyError, ValueError) as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not summarize benchmark-v2 rows: {error}",
+        ) from error

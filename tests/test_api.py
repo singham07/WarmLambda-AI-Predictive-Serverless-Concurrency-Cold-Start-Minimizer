@@ -6,11 +6,18 @@ Integration tests for the WarmLambda AI FastAPI backend using TestClient.
 
 from __future__ import annotations
 
+import csv
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 import pytest
 
 from backend.api.main import app
 from backend.api.schemas import DISCLAIMER, VALID_SCENARIOS
+from backend.warmlambda.core.real_traces import DEFAULT_DATA_DIR
+from backend.warmlambda.core.traffic import Request
+from backend.api.services import get_benchmark_summary
+from experiments.summarize_benchmark_v2 import build_benchmark_summary_payload
 
 client = TestClient(app)
 
@@ -22,6 +29,7 @@ def test_health() -> None:
     data = response.json()
     assert data["status"] == "ok"
     assert data["disclaimer"] == DISCLAIMER
+    assert data["simulated"] is True
 
 
 def test_scenarios() -> None:
@@ -31,6 +39,7 @@ def test_scenarios() -> None:
     data = response.json()
     assert "scenarios" in data
     assert data["disclaimer"] == DISCLAIMER
+    assert data["simulated"] is True
 
     scenario_names = {s["name"] for s in data["scenarios"]}
     assert scenario_names == VALID_SCENARIOS
@@ -45,6 +54,7 @@ def test_policies() -> None:
     data = response.json()
     assert "policies" in data
     assert data["disclaimer"] == DISCLAIMER
+    assert data["simulated"] is True
 
     policy_names = {p["name"] for p in data["policies"]}
     expected = {
@@ -100,6 +110,8 @@ def test_run_per_policy(policy: str) -> None:
 
     assert data["disclaimer"] == DISCLAIMER
     assert "config" in data
+    assert data["assumption_set"]["label"] == "SIMULATED"
+    assert data["assumption_set"]["trace_source"] == "synthetic scenario"
     assert "metrics" in data
     assert "intervals" in data
     if policy in {
@@ -111,6 +123,12 @@ def test_run_per_policy(policy: str) -> None:
         "wl_quantile_full",
     }:
         assert data["config"]["active_forecaster"] == "hgb_q90"
+        assert data["summary"]["forecast_q90_windows"] > 0
+        assert 0.0 <= data["summary"]["forecast_q90_coverage"] <= 1.0
+        assert any(
+            point["predicted_q90_requests"] is not None
+            for point in data["capacity_plan"]
+        )
 
     # Check metrics keys
     metrics = data["metrics"]
@@ -224,10 +242,15 @@ def test_compare_identical_traffic_totals() -> None:
     assert data["scenario"] == "moderate"
     assert data["seed"] == 42
     assert data["disclaimer"] == DISCLAIMER
+    assert data["simulated"] is True
     assert "results" in data
 
     results = data["results"]
     assert set(results.keys()) == set(policies)
+    assert results["wl_full"]["assumption_set"]["seed"] == 42
+    assert results["wl_full"]["assumption_set"]["trace_metadata"] == {
+        "scenario": "moderate",
+    }
 
     # All policies must be evaluated on the EXACT same traffic total
     request_counts = [results[pol]["metrics"]["n_requests"] for pol in policies]
@@ -253,9 +276,184 @@ def test_results_summary(tmp_path, monkeypatch) -> None:
 
     # Test missing file gives 404
     missing_file = tmp_path / "non_existent.csv"
-    monkeypatch.setattr("backend.api.services.Path", lambda *args, **kwargs: missing_file)
+    def missing_path(*args, **kwargs):
+        _ = args, kwargs
+        return missing_file
+
+    monkeypatch.setattr("backend.api.services.Path", missing_path)
     response_404 = client.get("/results/summary")
     assert response_404.status_code == 404
+
+
+def _benchmark_fixture_rows() -> list[dict[str, str]]:
+    rows = []
+    for seed, candidate_gap in ((0, 0.4), (1, 0.6)):
+        for policy, gap, p99_gap, cold_starts, p99, cost in (
+            ("no_warming", 0.0, 0.0, 10.0, 1.0, 20.0),
+            ("wl_full", candidate_gap, candidate_gap, 5.0, 0.5, 30.0),
+        ):
+            rows.append({
+                "seed": str(seed),
+                "workload_id": "synthetic_moderate",
+                "function_id": "",
+                "scenario": "moderate",
+                "policy": policy,
+                "sweep_case_id": "reference",
+                "init_time_s": "1.0",
+                "idle_timeout_s": "10.0",
+                "decision_interval_s": "10.0",
+                "epsilon": "0.05",
+                "headroom": "0.5",
+                "warm_cost_weight": "1.0",
+                "cold_start_gap_closed": str(gap),
+                "p99_latency_gap_closed": str(p99_gap),
+                "cold_start_count": str(cold_starts),
+                "p99_latency_s": str(p99),
+                "total_cost": str(cost),
+                "cold_starts_avoided_per_extra_instance_second": "0.5",
+            })
+    return rows
+
+
+def test_benchmark_summary_service_calculates_paired_gap_cis(tmp_path) -> None:
+    rows = _benchmark_fixture_rows()
+    csv_path = tmp_path / "benchmark_v2.csv"
+    with csv_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    summary = get_benchmark_summary(csv_path)
+
+    assert summary["n_resamples"] >= 10_000
+    comparison = summary["comparisons"][0]
+    assert comparison["scenario"] == "moderate"
+    assert comparison["baseline"] == "no_warming"
+    assert comparison["cold_start_gap_closed"]["estimate"] == pytest.approx(0.5)
+    assert comparison["cold_start_gap_closed"]["n_clusters"] == 2
+    assert comparison["cold_start_gap_closed_verdict"] == "win"
+    assert comparison["candidate_to_baseline_cost_ratio"] == pytest.approx(1.5)
+
+
+def test_benchmark_summary_endpoint_returns_gap_closed_confidence_intervals(monkeypatch) -> None:
+    payload = build_benchmark_summary_payload(_benchmark_fixture_rows())
+    monkeypatch.setattr("backend.api.main.get_benchmark_summary", lambda: payload)
+
+    response = client.get("/api/benchmark/summary")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["simulated"] is True
+    assert data["disclaimer"] == DISCLAIMER
+    assert data["comparisons"][0]["cold_start_gap_closed"]["ci_low"] is not None
+    assert data["comparisons"][0]["p99_latency_gap_closed"]["ci_high"] is not None
+
+
+def test_real_trace_run_uses_requested_function_and_returns_assumptions(monkeypatch) -> None:
+    captured = {}
+
+    def fake_generate_trace(function_id, day_range, seed, data_dir, minute_range):
+        captured.update({
+            "function_id": function_id,
+            "day_range": day_range,
+            "seed": seed,
+            "minute_range": minute_range,
+            "data_dir": data_dir,
+        })
+        return [Request(0, 0.5, 0.2), Request(1, 20.5, 0.2)]
+
+    def fake_discover_duration_files(data_dir):
+        captured["duration_data_dir"] = data_dir
+        return {3: Path("duration-day-03.csv")}
+
+    def fake_load_duration_stats(duration_path, function_ids):
+        captured["duration_path"] = duration_path
+        return {next(iter(function_ids)): (0.4, 0.5)}
+
+    monkeypatch.setattr("backend.api.services.generate_real_trace", fake_generate_trace)
+    monkeypatch.setattr(
+        "backend.api.services.discover_duration_files",
+        fake_discover_duration_files,
+    )
+    monkeypatch.setattr(
+        "backend.api.services.load_duration_stats",
+        fake_load_duration_stats,
+    )
+    response = client.post(
+        "/api/real-trace/run",
+        json={
+            "function_id": ["owner-hash", "app-hash", "function-hash"],
+            "start_day": 3,
+            "end_day": 3,
+            "start_minute": 0,
+            "end_minute": 1,
+            "policies": ["no_warming", "wl_full"],
+            "model": "ewma",
+            "seed": 17,
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["simulated"] is True
+    assert data["scenario"] == "azure_functions_trace_2019"
+    assert captured == {
+        "function_id": ("owner-hash", "app-hash", "function-hash"),
+        "day_range": (3, 3),
+        "seed": 17,
+        "minute_range": (0, 1),
+        "data_dir": DEFAULT_DATA_DIR,
+        "duration_data_dir": DEFAULT_DATA_DIR,
+        "duration_path": Path("duration-day-03.csv"),
+    }
+    assert data["trace_metadata"]["request_count"] == 2
+    assert data["results"]["wl_full"]["assumption_set"]["trace_source"] == "Azure Functions Trace 2019"
+    assert data["results"]["wl_full"]["summary"]["forecast_q90_method"].startswith("Poisson q90")
+    assert (
+        data["results"]["wl_full"]["assumption_set"]["configuration"]["mean_exec_s"]
+        == 0.4
+    )
+
+
+def test_real_trace_missing_dataset_returns_clear_service_error(monkeypatch) -> None:
+    def missing_trace(*args, **kwargs):
+        _ = args, kwargs
+        raise FileNotFoundError("Azure Functions Trace 2019 CSV files were not found.")
+
+    monkeypatch.setattr("backend.api.services.generate_real_trace", missing_trace)
+    response = client.post(
+        "/api/real-trace/run",
+        json={
+            "function_id": ["owner-hash", "app-hash", "function-hash"],
+            "start_day": 1,
+            "end_day": 1,
+            "start_minute": 0,
+            "end_minute": 1,
+            "policies": ["no_warming"],
+            "model": "ewma",
+        },
+    )
+
+    assert response.status_code == 503
+    assert "Azure Functions Trace 2019 CSV files were not found" in response.json()["detail"]
+
+
+def test_real_trace_request_limits_total_window_to_one_day() -> None:
+    response = client.post(
+        "/api/real-trace/run",
+        json={
+            "function_id": ["owner-hash", "app-hash", "function-hash"],
+            "start_day": 1,
+            "end_day": 2,
+            "start_minute": 0,
+            "end_minute": 1440,
+            "policies": ["no_warming"],
+            "model": "ewma",
+        },
+    )
+
+    assert response.status_code == 422
+    assert "1,440 minutes" in response.text
 
 
 @pytest.mark.parametrize("scenario", ["scheduled_bursts", "daily_cycle"])

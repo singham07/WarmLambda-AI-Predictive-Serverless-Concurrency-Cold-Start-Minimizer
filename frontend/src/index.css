@@ -171,6 +171,16 @@ details > summary:hover { color: var(--text); }
 .legend i.box { height: 10px; width: 10px; }
 .chart-caption, .table-caption, .column-help { color: var(--muted); font-size: 12.5px; line-height: 1.5; margin: 12px 0 0; }
 .notice-box { background: var(--amber-soft); border: 1px solid #6b4d1c; border-radius: var(--radius); color: #efc98d; font-size: 13.5px; padding: 11px 14px; }
+.trust-card { min-width: 0; }
+.simulated-badge { border: 1px solid #6b4d1c; color: #efc98d; font: 11px var(--mono); padding: 4px 7px; }
+.trust-metrics { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.trust-metrics > div { background: var(--surface-2); border: 1px solid var(--line); display: grid; gap: 5px; min-width: 0; padding: 12px; }
+.trust-metrics span, .trust-metrics small { color: var(--muted); font-size: 12px; }
+.trust-metrics strong { font: 16px var(--mono); overflow-wrap: anywhere; }
+.trust-table { min-width: 800px; }
+.assumption-details { margin-top: 12px; }
+.assumption-details summary { color: var(--cyan); cursor: pointer; }
+.assumption-json { background: var(--bg); border: 1px solid var(--line); font: 11px/1.5 var(--mono); max-height: 360px; overflow: auto; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chart-tooltip { background: var(--surface-3); border: 1px solid var(--line-strong); border-radius: var(--radius); font-size: 12.5px; padding: 8px 11px; }
 .chart-tooltip strong { display: block; font-family: var(--mono); font-weight: 500; margin-bottom: 4px; }
 .chart-tooltip div { align-items: center; display: flex; gap: 8px; justify-content: space-between; }
@@ -261,6 +271,8 @@ tbody tr:hover td { background: var(--surface-2); }
   .plan-toolbar, .pagination { align-items: stretch; flex-direction: column; }
   .toolbar-actions { align-items: stretch; flex-direction: column; }
   .metric-value { font-size: 23px; }
+  .trust-metrics { grid-template-columns: 1fr; }
+  .tab-list { overflow-x: auto; }
   .text-page { padding: 22px 18px; }
 }
 @media print {

@@ -241,6 +241,79 @@ def _default_case_summary(
     return summaries
 
 
+def build_benchmark_summary_payload(
+    rows: list[dict[str, Any]],
+    *,
+    n_resamples: int = MIN_BOOTSTRAP_RESAMPLES,
+    bootstrap_seed: int = 0,
+) -> dict[str, Any]:
+    """Return JSON-ready paired gap-closed estimates for the benchmark API."""
+    if not rows:
+        raise ValueError("No benchmark rows available")
+    if n_resamples < MIN_BOOTSTRAP_RESAMPLES:
+        raise ValueError(
+            f"n_resamples must be at least {MIN_BOOTSTRAP_RESAMPLES}"
+        )
+    case_id, reference_row = _reference_case_id(rows)
+    comparisons = _default_case_summary(
+        rows,
+        case_id,
+        n_resamples=n_resamples,
+        bootstrap_seed=bootstrap_seed,
+    )
+    if not comparisons:
+        raise ValueError("No paired candidate/baseline benchmark rows available")
+
+    def ci_payload(interval: BootstrapCI) -> dict[str, Any]:
+        return {
+            "estimate": interval.estimate,
+            "ci_low": interval.ci_low,
+            "ci_high": interval.ci_high,
+            "n_pairs": interval.n_pairs,
+            "n_clusters": interval.n_clusters,
+            "n_resamples": interval.n_resamples,
+            "reason": interval.reason,
+        }
+
+    return {
+        "reference_case": {
+            "case_id": case_id,
+            **{
+                key: reference_row[key]
+                for key in REFERENCE_CONFIGURATION
+            },
+        },
+        "n_resamples": n_resamples,
+        "comparisons": [
+            {
+                "scenario": summary["scenario"],
+                "candidate": summary["candidate"],
+                "baseline": summary["baseline"],
+                "n_units": summary["n_units"],
+                "n_clusters": summary["n_clusters"],
+                "cold_start_gap_closed": ci_payload(summary["cold_gap_ci"]),
+                "cold_start_gap_closed_verdict": ci_verdict(
+                    summary["cold_gap_ci"]
+                ),
+                "p99_latency_gap_closed": ci_payload(summary["p99_gap_ci"]),
+                "p99_latency_gap_closed_verdict": ci_verdict(
+                    summary["p99_gap_ci"]
+                ),
+                "cold_starts_difference": ci_payload(
+                    summary["cold_count_ci"]
+                ),
+                "p99_latency_difference_s": ci_payload(summary["p99_ci"]),
+                "cost_difference": ci_payload(summary["cost_ci"]),
+                "candidate_to_baseline_cost_ratio": summary["cost_ratio"],
+                "cold_starts_avoided_per_extra_instance_second": ci_payload(
+                    summary["efficiency_ci"]
+                ),
+            }
+            for summary in comparisons
+        ],
+    }
+
+
 def _pareto_reference_weight(rows: list[dict[str, Any]]) -> float:
     weights = sorted({
         float(row["warm_cost_weight"])

@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Bar, BarChart, Brush, CartesianGrid, Cell, ComposedChart, Line, ReferenceArea,
+  Area, Bar, BarChart, Brush, CartesianGrid, Cell, ComposedChart, Line, ReferenceArea,
   ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis,
 } from "recharts";
-import { getPolicies, getScenarios, postCompare, postRun } from "../lib/api";
+import { getBenchmarkSummary, getPolicies, getScenarios, postCompare, postRun } from "../lib/api";
 import { clearHistory, loadHistory, saveHistory } from "../lib/history";
 import { durationLabel, friendlyName, number, percent, seconds, time } from "../lib/format";
 import { burstIndexes, littleLaw, normalizePlan } from "../lib/planMath";
@@ -23,7 +23,7 @@ const TAGS = {
   wl_quantile_forecast_only: "quantile", wl_quantile_full: "proposed", oracle: "upper bound",
 };
 const LABELS = { scheduled_bursts: "Scheduled bursts", daily_cycle: "Daily cycle", moderate: "Moderate traffic", high_load: "High load", extreme: "Extreme spikes", periodic: "Repeating pattern" };
-const TAB_NAMES = ["Timeline", "Summary", "Compare", "Pareto", "Capacity plan"];
+const TAB_NAMES = ["Timeline", "Summary", "Compare", "Pareto", "Capacity plan", "Trust"];
 
 function strategyColor(name) { return COLORS[name] || "#8a97a3"; }
 function strategyLabel(name) { return friendlyName(name); }
@@ -163,6 +163,64 @@ function CapacityPlan({ results, selectedPolicy, state, onPin }) {
   return <section className="card plan-card"><div className="card-head"><h2>Capacity plan</h2><div className="toolbar"><label><input type="checkbox" checked={onlyShort} onChange={(event) => { setOnlyShort(event.target.checked); setPage(0); }} /> Short only</label><label><input type="checkbox" checked={onlyCold} onChange={(event) => { setOnlyCold(event.target.checked); setPage(0); }} /> Cold starts</label><button className="button" type="button" onClick={download}>Download CSV</button><button className="button" type="button" onClick={() => window.print()}>Print report</button></div></div><div className="table-scroll"><table className="data-table plan-table"><thead><tr><th>Interval</th><th>Requests</th><th>Predicted</th><th>Recommended</th><th>Ready</th><th>Cold starts</th><th>Average latency</th><th>p95 latency</th><th>Cost</th><th>Status</th></tr></thead><tbody>{visible.map((row) => <tr tabIndex="0" key={row.t_start} onClick={() => onPin(row)} onKeyDown={(event) => event.key === "Enter" && onPin(row)}><td>{time(row.t_start)} to {time(row.t_end)}</td><td>{number(row.observed_requests, 0)}</td><td>{number(row.predicted_requests, 0)}</td><td>{number(row.recommended_warm_instances, 0)}</td><td>{number(row.ready_instances, 0)}</td><td>{number(row.cold_starts, 0)}</td><td>{seconds(row.avg_latency_s)}</td><td>{seconds(row.p95_latency_s)}</td><td>{number(row.estimated_cost_units, 1)} units</td><td className={row.status === "Short" ? "bad-text" : row.status === "OK" ? "good-text" : ""}>{row.status}</td></tr>)}</tbody></table></div><div className="pager"><span>{filtered.length} intervals</span><button className="button" type="button" disabled={page === 0} onClick={() => setPage((value) => value - 1)}>Previous</button><button className="button" type="button" disabled={(page + 1) * 40 >= filtered.length} onClick={() => setPage((value) => value + 1)}>Next</button></div></section>;
 }
 
+function formatCI(interval, formatter) {
+  if (interval?.estimate === null || interval?.estimate === undefined) return "Unavailable";
+  return `${formatter(interval.estimate)} [${formatter(interval.ci_low)}, ${formatter(interval.ci_high)}]`;
+}
+
+function Trust({ results, selectedPolicy, scenario, benchmarkSummary, benchmarkError }) {
+  const selected = results[selectedPolicy] || Object.values(results)[0];
+  const plan = selected?.capacity_plan || [];
+  const chartData = plan.map((row) => {
+    const predicted = row.predicted_requests ?? null;
+    const q90 = row.predicted_q90_requests ?? null;
+    return {
+      ...row,
+      time: row.t_start,
+      actual: row.observed_requests,
+      predicted,
+      q90_spread: predicted === null || q90 === null ? null : Math.max(0, q90 - predicted),
+    };
+  });
+  const comparisons = (benchmarkSummary?.comparisons || []).filter(
+    (item) => item.scenario === scenario && item.baseline === "no_warming",
+  );
+  const assumptions = selected?.assumption_set || {};
+  const summary = selected?.summary || {};
+  return <div className="tab-content">
+    <section className="card trust-card">
+      <div className="card-head"><div><h2>Trust and calibration</h2><p className="card-sub">SIMULATED estimates; not production measurements.</p></div><span className="simulated-badge">SIMULATED</span></div>
+      <div className="trust-metrics">
+        <div><span>Active forecaster</span><strong>{selected?.active_forecaster || "None (policy does not forecast)"}</strong></div>
+        <div><span>q90 coverage</span><strong>{percent(summary.forecast_q90_coverage)}</strong><small>{summary.forecast_q90_windows || 0} forecast windows · {summary.forecast_q90_method || "No forecast available"}</small></div>
+      </div>
+      <p className="chart-caption">Coverage is the observed fraction of forecast windows whose request count did not exceed the predicted q90. The Poisson-based quantile is an assumption-driven diagnostic, not a calibrated guarantee; its exact method is included below.</p>
+    </section>
+    <ChartCard title="Forecast versus actual with q90 band">
+      {chartData.length ? <ResponsiveContainer width="100%" height={300}><ComposedChart data={chartData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+        <CartesianGrid stroke="#26323d" vertical={false} />
+        <XAxis dataKey="time" tickFormatter={time} stroke="#6a7885" />
+        <YAxis stroke="#6a7885" width={48} />
+        <Tooltip content={<TooltipBox />} />
+        <Area dataKey="predicted" name="Forecast lower edge" stackId="q90-band" stroke="none" fill="#4cb5d6" fillOpacity={0} connectNulls={false} />
+        <Area dataKey="q90_spread" name="q90 band" stackId="q90-band" stroke="none" fill="#f0a23b" fillOpacity={0.22} connectNulls={false} />
+        <Line type="monotone" dataKey="actual" name="Actual requests" stroke="#4cb5d6" dot={false} />
+        <Line type="monotone" dataKey="predicted" name="Forecast" stroke="#f0a23b" strokeDasharray="5 4" dot={false} />
+        <Line type="monotone" dataKey="predicted_q90_requests" name="Predicted q90" stroke="#e5645f" dot={false} />
+        <Brush dataKey="time" height={18} stroke="#f0a23b" tickFormatter={time} />
+      </ComposedChart></ResponsiveContainer> : <p className="chart-caption">No forecast intervals are available for this policy.</p>}
+    </ChartCard>
+    <section className="card">
+      <div className="card-head"><div><h2>Gap closed with 95% confidence intervals</h2><p className="card-sub">Paired benchmark-v2 estimates; positive values favor the candidate.</p></div></div>
+      {benchmarkError ? <p className="notice-box">{benchmarkError}</p> : comparisons.length ? <div className="table-scroll"><table className="data-table trust-table"><thead><tr><th>Candidate vs no warming</th><th>Cold-start gap closed</th><th>Verdict</th><th>p99 latency gap closed</th><th>Verdict</th><th>Clusters</th></tr></thead><tbody>{comparisons.map((item) => <tr key={`${item.scenario}-${item.candidate}-${item.baseline}`}><th>{strategyLabel(item.candidate)}</th><td>{formatCI(item.cold_start_gap_closed, percent)}</td><td>{item.cold_start_gap_closed_verdict}</td><td>{formatCI(item.p99_latency_gap_closed, percent)}</td><td>{item.p99_latency_gap_closed_verdict}</td><td>{item.n_clusters}</td></tr>)}</tbody></table></div> : <p className="chart-caption">No benchmark-v2 summary for this scenario. Generate it with <code>python -m experiments.run_benchmark_v2</code>.</p>}
+    </section>
+    <section className="card">
+      <h2>Assumption set used for this run</h2>
+      <details className="assumption-details"><summary>Show configuration and modeling assumptions</summary><pre className="assumption-json">{JSON.stringify(assumptions, null, 2)}</pre></details>
+    </section>
+  </div>;
+}
+
 function Pareto({ state }) {
   const [rows, setRows] = useState([]);
   const [running, setRunning] = useState(false);
@@ -194,13 +252,16 @@ export default function Dashboard() {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
   const [history, setHistory] = useState(() => loadHistory());
+  const [benchmarkSummary, setBenchmarkSummary] = useState(null);
+  const [benchmarkError, setBenchmarkError] = useState("");
   const controller = useRef(null);
   useEffect(() => { const controller = new AbortController(); Promise.all([getScenarios(controller.signal), getPolicies(controller.signal)]).then(([scenarioData, policyData]) => { setScenarios(scenarioData.scenarios || []); setPolicies((policyData.policies || []).map((item) => item.name)); setState((current) => ({ ...current, scenario: scenarioData.scenarios?.some((item) => item.name === current.scenario) ? current.scenario : (scenarioData.scenarios?.some((item) => item.name === "scheduled_bursts") ? "scheduled_bursts" : "extreme") })); }).catch((requestError) => setError(requestError.message)); return () => controller.abort(); }, []);
+  useEffect(() => { const controller = new AbortController(); getBenchmarkSummary(controller.signal).then(setBenchmarkSummary).catch((requestError) => { if (requestError.message !== "Request cancelled.") setBenchmarkError(requestError.message); }); return () => controller.abort(); }, []);
   useEffect(() => { writeUrlState(state); }, [state]);
   const run = async () => { if (!state.policies.length) { setError("Select at least one strategy."); return; } controller.current = new AbortController(); setRunning(true); setError(""); try { const data = await postCompare(requestPayload(state, state.policies), controller.current.signal); setResults(data.results); setSelectedPolicy(data.results.wl_full ? "wl_full" : state.policies[0]); const item = { id: Date.now(), timestamp: new Date().toISOString(), state, metrics: Object.fromEntries(Object.entries(data.results).map(([key, value]) => [key, value.metrics])) }; setHistory(saveHistory(item)); } catch (requestError) { if (requestError.message !== "Request cancelled.") setError(requestError.message); } finally { setRunning(false); } };
-  useEffect(() => { const handler = (event) => { if (event.key === "r" && !["INPUT", "SELECT"].includes(document.activeElement?.tagName)) run(); if (event.key >= "1" && event.key <= "5") setTab(TAB_NAMES[Number(event.key) - 1]); if (event.key === "Escape") setPinned(null); }; window.addEventListener("keydown", handler); return () => window.removeEventListener("keydown", handler); });
+  useEffect(() => { const handler = (event) => { if (event.key === "r" && !["INPUT", "SELECT"].includes(document.activeElement?.tagName)) run(); if (event.key >= "1" && event.key <= "6") setTab(TAB_NAMES[Number(event.key) - 1]); if (event.key === "Escape") setPinned(null); }; window.addEventListener("keydown", handler); return () => window.removeEventListener("keydown", handler); });
   const selected = results?.[selectedPolicy] || (results ? Object.values(results)[0] : null);
   const plan = useMemo(() => (selected?.capacity_plan || []).map((row) => normalizePlan(row, state.meanExec)), [selected, state.meanExec]);
   const movePinned = (direction) => { const index = plan.findIndex((row) => row.t_start === pinned?.t_start); setPinned(plan[Math.max(0, Math.min(plan.length - 1, index + direction))]); };
-  return <><section className="workspace-heading"><div><p className="eyebrow">Analysis workbench</p><h1>Serverless concurrency simulator</h1><p>Replay the same traffic against competing warm-capacity strategies.</p></div><span className="workspace-status"><i /> {running ? "RUNNING" : results ? "RESULTS READY" : "READY FOR INPUT"}</span></section><div className="workbench"><Controls state={state} setState={setState} scenarios={scenarios} policies={policies} onRun={run} onCancel={() => controller.current?.abort()} running={running} error={error} onPareto={() => setTab("Pareto")} /><main className="results-shell">{!results ? <section className="empty-state card"><h2>Run a configuration to inspect the timeline</h2><p>Every value in the analysis is returned by the simulation API or derived from its response.</p></section> : <><div className="run-head"><div><h2 className="run-title">{LABELS[state.scenario] || state.scenario}</h2><div className="chip-row"><span className="chip">{durationLabel(state.duration)}</span><span className="chip">seed {state.seed}</span><span className="chip">idle timeout {state.idleTimeout} s</span><span className="chip">{state.policies.length} strategies</span></div></div><label className="strategy-switcher">Plot<select value={selectedPolicy} onChange={(event) => setSelectedPolicy(event.target.value)}>{Object.keys(results).map((name) => <option value={name} key={name}>{strategyLabel(name)}</option>)}</select></label></div><div className="tab-list" role="tablist">{TAB_NAMES.map((name) => <button className={`tab ${tab === name ? "active" : ""}`} role="tab" aria-selected={tab === name} key={name} onClick={() => setTab(name)}>{name}</button>)}</div><div aria-live="polite" className="sr-only">{running ? "Simulation running" : ""}</div><ErrorBoundary>{tab === "Timeline" && <Timeline plan={plan} onPin={setPinned} />}{tab === "Summary" && <Summary results={results} state={state} selectedPolicy={selectedPolicy} />}{tab === "Compare" && <Compare results={results} />}{tab === "Pareto" && <Pareto state={state} />}{tab === "Capacity plan" && <CapacityPlan results={results} selectedPolicy={selectedPolicy} state={state} onPin={setPinned} />}</ErrorBoundary></>}</main></div>{history.length > 0 && <section className="history-strip"><span>History: {history.length} saved runs</span><button className="button" type="button" onClick={() => { clearHistory(); setHistory([]); }}>Clear history</button></section>}{pinned && <Inspector row={pinned} state={state} onClose={() => setPinned(null)} onMove={movePinned} />}</>;
+  return <><section className="workspace-heading"><div><p className="eyebrow">Analysis workbench</p><h1>Serverless concurrency simulator</h1><p>Replay the same traffic against competing warm-capacity strategies.</p></div><span className="workspace-status"><i /> {running ? "RUNNING" : results ? "RESULTS READY" : "READY FOR INPUT"}</span></section><div className="workbench"><Controls state={state} setState={setState} scenarios={scenarios} policies={policies} onRun={run} onCancel={() => controller.current?.abort()} running={running} error={error} onPareto={() => setTab("Pareto")} /><main className="results-shell">{!results ? <section className="empty-state card"><h2>Run a configuration to inspect the timeline</h2><p>Every value in the analysis is returned by the simulation API or derived from its response.</p></section> : <><div className="run-head"><div><h2 className="run-title">{LABELS[state.scenario] || state.scenario}</h2><div className="chip-row"><span className="chip">SIMULATED</span><span className="chip">{durationLabel(state.duration)}</span><span className="chip">seed {state.seed}</span><span className="chip">idle timeout {state.idleTimeout} s</span><span className="chip">{state.policies.length} strategies</span></div></div><label className="strategy-switcher">Plot<select value={selectedPolicy} onChange={(event) => setSelectedPolicy(event.target.value)}>{Object.keys(results).map((name) => <option value={name} key={name}>{strategyLabel(name)}</option>)}</select></label></div><div className="tab-list" role="tablist">{TAB_NAMES.map((name) => <button className={`tab ${tab === name ? "active" : ""}`} role="tab" aria-selected={tab === name} key={name} onClick={() => setTab(name)}>{name}</button>)}</div><div aria-live="polite" className="sr-only">{running ? "Simulation running" : ""}</div><ErrorBoundary>{tab === "Timeline" && <Timeline plan={plan} onPin={setPinned} />}{tab === "Summary" && <Summary results={results} state={state} selectedPolicy={selectedPolicy} />}{tab === "Compare" && <Compare results={results} />}{tab === "Pareto" && <Pareto state={state} />}{tab === "Capacity plan" && <CapacityPlan results={results} selectedPolicy={selectedPolicy} state={state} onPin={setPinned} />}{tab === "Trust" && <Trust results={results} selectedPolicy={selectedPolicy} scenario={state.scenario} benchmarkSummary={benchmarkSummary} benchmarkError={benchmarkError} />}</ErrorBoundary></>}</main></div>{history.length > 0 && <section className="history-strip"><span>History: {history.length} saved runs</span><button className="button" type="button" onClick={() => { clearHistory(); setHistory([]); }}>Clear history</button></section>}{pinned && <Inspector row={pinned} state={state} onClose={() => setPinned(null)} onMove={movePinned} />}</>;
 }

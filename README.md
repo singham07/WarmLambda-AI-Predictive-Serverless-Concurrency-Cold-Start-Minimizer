@@ -219,6 +219,21 @@ Run the automated simulation benchmark scripts directly from the repository root
    `--cost-mode aws-like-assumed` uses an explicitly assumed idle-to-busy
    cost ratio and does not report real provider prices.
 
+   The API also exposes `POST /api/real-trace/run` for running selected
+   policies against a local Azure function ID and day/minute slice; the
+   request is limited to 1,440 trace minutes and requires the dataset under
+   `data/azure/`. Its JSON body includes `function_id` as the three
+   `(HashOwner, HashApp, HashFunction)` strings, `start_day`, `end_day`,
+   `start_minute`, and `end_minute`; it returns all requested policies on the
+   same seeded trace. `GET /api/benchmark/summary` returns paired cold-start and
+   p99 gap-closed estimates with 95% bootstrap confidence intervals from the
+   generated benchmark CSV. The dashboard's **Trust** tab shows those
+   intervals, the selected policy's active forecaster, forecast/q90
+   calibration, and the complete assumption set for each policy run. API
+   responses and the dashboard label results as **SIMULATED**; q90 coverage
+   uses a Poisson count-quantile assumption derived from the forecast output
+   (exploratory for `hgb_q90`, not a calibrated guarantee).
+
 ---
 
 ## Running Tests
