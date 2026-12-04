@@ -83,7 +83,13 @@ def test_run_case_reports_metrics_outcomes_and_writes_figure(tmp_path: Path) -> 
     rows = run_case(workload, case, seed=0, cost_mode="aws-like-assumed", slo_s=0.5)
 
     assert {row["policy"] for row in rows} == {
-        "no_warming", "fixed_5", "reactive", *CANDIDATES
+        "no_warming",
+        "fixed_5",
+        "reactive",
+        "target_tracking",
+        "scheduled",
+        "hybrid_histogram",
+        *CANDIDATES,
     }
     for row in rows:
         assert all(metric in row for metric in METRIC_OBJECTIVES)

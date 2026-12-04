@@ -140,6 +140,23 @@ def get_policies() -> PoliciesResponse:
             parameters={},
         ),
         PolicyItem(
+            name="target_tracking",
+            description="Causally scales capacity toward 70% utilization with bounded steps and cooldowns.",
+            parameters={},
+        ),
+        PolicyItem(
+            name="scheduled",
+            description="Uses the mean hourly arrival profile from prior simulated days only.",
+            parameters={"headroom": "Safety margin above historical mean concurrency (default 0.5)"},
+        ),
+        PolicyItem(
+            name="hybrid_histogram",
+            description="Uses completed-window idle-gap histograms for pre-warming, with keep-alive fallback while learning.",
+            parameters={
+                "headroom": "Safety margin above estimated concurrency (default 0.5)",
+            },
+        ),
+        PolicyItem(
             name="wl_forecast_only",
             description="WarmLambda proactive sizing using a forecast and Little's Law.",
             parameters={

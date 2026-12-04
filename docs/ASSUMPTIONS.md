@@ -92,7 +92,11 @@ time around the documented reference configuration. Outputs are
 `results/benchmark_v2.csv` and `results/benchmark_v2_outcomes.png`.
 
 The CSV compares `wl_full` and `wl_quantile_full` against the best of
-No-Warming, Fixed-5, and Reactive separately for each reported metric. Values
+No-Warming, Fixed-5, Reactive, Target Tracking, Scheduled, and Hybrid
+Histogram separately for each reported metric. The scheduled policy has no
+prior-day profile in these one-hour/one-minute benchmark workloads and
+therefore remains at zero target; evaluate it with a multi-day trace to assess
+its learned schedule. Values
 within 1% relative difference count as ties; p50/p95/p99 latency, cold-start
 rate, burst cold starts, SLO violation rate, drop rate, and cost are lower-is-
 better, while utilization is higher-is-better. Use `--synthetic-only` if the
@@ -104,6 +108,35 @@ seconds at weight 1. This is a relative model only and never represents
 provider prices or dollars.
 
 ## 3. Policy Assumptions and Capacity Quantiles
+
+The additional baselines are causal and use only completed traffic windows
+and/or the current simulator state:
+
+- **`target_tracking`** sizes the pool as
+  `ceil((busy_instances + ceil(queue / concurrency_per_instance)) / target_utilization)`,
+  with a default utilization target of 0.7, bounded scale steps, and
+  scale-out/scale-in cooldown windows. Scale-out is allowed during cooldown;
+  cooldowns delay reductions.
+- **`scheduled`** averages each hour's completed arrival windows across
+  strictly prior simulated days. It converts the mean rate to concurrency
+  with Little's Law and the configured headroom. It has no same-day profile
+  for its first occurrence of an hour, so returns zero until a prior day is
+  available.
+- **`hybrid_histogram`** approximates invocations as occurring at the
+  midpoint of each non-empty completed decision window, builds a range-limited
+  histogram of gaps between active windows, and uses the modal bucket's
+  median gap as the next-arrival estimate. It requests capacity from
+  `init_time_s + decision_interval_s` before that estimate, then retains it
+  through a fixed keep-alive window. Until enough in-range gaps are observed,
+  it uses a fixed keep-alive window after the latest active window.
+
+The histogram baseline is inspired by the keep-alive and pre-warming
+components in Shahrad et al., “Serverless in the Wild: Characterizing and
+Optimizing the Serverless Workload at a Large Cloud Provider,” USENIX ATC
+2020 ([paper](https://www.usenix.org/system/files/atc20-shahrad.pdf)). It is
+not a reproduction: window midpoints replace invocation timestamps, a modal
+gap replaces the paper's histogram head/tail parameterization, and it omits
+the paper's pattern-change detection and time-series forecasting component.
 
 The `wl_littles_law` baseline uses Little's Law from queueing theory:
 

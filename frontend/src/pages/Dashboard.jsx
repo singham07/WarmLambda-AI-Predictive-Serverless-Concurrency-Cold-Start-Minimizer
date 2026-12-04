@@ -11,11 +11,14 @@ import { defaults, readUrlState, writeUrlState } from "../lib/urlState";
 
 const COLORS = {
   no_warming: "#8a97a3", fixed: "#4cb5d6", reactive: "#5cbf85", wl_full: "#f0a23b",
+  target_tracking: "#c87571", scheduled: "#6d9ce8", hybrid_histogram: "#d08b52",
   wl_forecast_only: "#d9c35c", wl_correction_only: "#e0805a", wl_littles_law: "#8a97a3",
   wl_quantile_forecast_only: "#4cb5d6", wl_quantile_full: "#f0a23b", oracle: "#e6ebf0",
 };
 const TAGS = {
-  no_warming: "baseline", fixed: "baseline", reactive: "baseline", wl_full: "proposed",
+  no_warming: "baseline", fixed: "baseline", reactive: "baseline",
+  target_tracking: "baseline", scheduled: "baseline", hybrid_histogram: "baseline",
+  wl_full: "proposed",
   wl_forecast_only: "ablation", wl_correction_only: "ablation", wl_littles_law: "baseline",
   wl_quantile_forecast_only: "quantile", wl_quantile_full: "proposed", oracle: "upper bound",
 };
@@ -55,7 +58,7 @@ function ErrorBoundary({ children }) {
 
 function Controls({ state, setState, scenarios, policies, onRun, onCancel, running, error, onPareto }) {
   const update = (key, value) => setState((current) => ({ ...current, [key]: value }));
-  const available = policies.length ? policies : ["no_warming", "fixed", "reactive", "wl_littles_law", "wl_full", "wl_quantile_forecast_only", "wl_quantile_full", "oracle"];
+  const available = policies.length ? policies : ["no_warming", "fixed", "reactive", "target_tracking", "scheduled", "hybrid_histogram", "wl_littles_law", "wl_full", "wl_quantile_forecast_only", "wl_quantile_full", "oracle"];
   return <aside className="controls" aria-label="Simulation settings">
     <div className="controls-section">
       <p className="eyebrow">Traffic</p>

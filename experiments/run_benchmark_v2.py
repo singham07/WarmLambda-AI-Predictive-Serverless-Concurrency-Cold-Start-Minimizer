@@ -46,7 +46,14 @@ DECISION_INTERVALS = (5.0, 10.0, 20.0)
 EPSILONS = (0.01, 0.05, 0.1)
 HEADROOMS = (0.25, 0.5, 1.0)
 WARM_COST_WEIGHTS = (0.25, 0.5, 1.0)
-BASELINES = ("no_warming", "fixed_5", "reactive")
+BASELINES = (
+    "no_warming",
+    "fixed_5",
+    "reactive",
+    "target_tracking",
+    "scheduled",
+    "hybrid_histogram",
+)
 CANDIDATES = ("wl_full", "wl_quantile_full")
 TIE_RELATIVE_TOLERANCE = 0.01
 

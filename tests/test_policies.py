@@ -14,9 +14,12 @@ from backend.api.services import instantiate_policy
 from backend.warmlambda.core.config import SimConfig
 from backend.warmlambda.core.policies.base import Policy, SimState, TrafficHistory
 from backend.warmlambda.core.policies.fixed import FixedWarming
+from backend.warmlambda.core.policies.hybrid_histogram import HybridHistogram
 from backend.warmlambda.core.policies.no_warming import NoWarming
 from backend.warmlambda.core.policies.oracle import Oracle
 from backend.warmlambda.core.policies.reactive import Reactive
+from backend.warmlambda.core.policies.scheduled import Scheduled
+from backend.warmlambda.core.policies.target_tracking import TargetTracking
 from backend.warmlambda.core.simulator import simulate
 from backend.warmlambda.core.traffic import Request, generate_trace
 
@@ -121,6 +124,89 @@ class TestReactive:
         # Next window: cooldown expired, can scale down
         s = _state(busy_instances=0, queue_length=0, held_target=5)
         assert policy.decide(h, s) == 0
+
+
+class TestTargetTracking:
+    def test_scales_to_target_utilization_and_respects_cooldowns(self) -> None:
+        policy = TargetTracking(
+            target_utilization=0.7,
+            scale_out_cooldown_windows=2,
+            scale_in_cooldown_windows=1,
+            max_step=5,
+        )
+        history = _hist()
+        assert policy.decide(
+            history, _state(busy_instances=7, held_target=0)
+        ) == 5
+        assert policy.decide(
+            history, _state(busy_instances=7, held_target=5)
+        ) == 10
+        assert policy.decide(history, _state(held_target=10)) == 10
+        assert policy.decide(history, _state(held_target=10)) == 10
+        assert policy.decide(history, _state(held_target=10)) == 5
+        assert policy.decide(history, _state(held_target=5)) == 5
+        assert policy.decide(history, _state(held_target=5)) == 0
+
+    def test_caps_capacity_and_accounts_for_instance_concurrency(self) -> None:
+        policy = TargetTracking(
+            max_instances=10,
+            concurrency_per_instance=2,
+            max_step=10,
+            scale_out_cooldown_windows=0,
+        )
+        state = _state(busy_instances=4, queue_length=2)
+        assert policy.decide(_hist(), state) == 8
+
+
+class TestScheduled:
+    def test_learns_only_from_prior_day_same_hour(self) -> None:
+        cfg = _cfg(mean_exec_s=2.0, concurrency_per_instance=1)
+        policy = Scheduled(cfg, headroom=0.0)
+        window_s = 3_600.0
+        history = _hist(window_s=window_s, counts=[10] + [0] * 23, now=86_400.0)
+        assert policy.decide(history, _state()) == 1
+
+    def test_returns_zero_without_prior_day_profile(self) -> None:
+        policy = Scheduled(_cfg())
+        history = _hist(window_s=3_600.0, counts=[10], now=3_600.0)
+        assert policy.decide(history, _state()) == 0
+
+
+class TestHybridHistogram:
+    def test_falls_back_to_keep_alive_then_expires(self) -> None:
+        policy = HybridHistogram(_cfg(mean_exec_s=1.0), keep_alive_s=30.0)
+        history = _hist(window_s=10.0, counts=[2], now=15.0)
+        assert policy.decide(history, _state()) == 1
+        history.now = 50.0
+        assert policy.decide(history, _state()) == 0
+
+    def test_prewarms_only_near_a_past_histogram_gap(self) -> None:
+        cfg = _cfg(init_time_s=10.0, mean_exec_s=1.0)
+        policy = HybridHistogram(
+            cfg,
+            min_samples=2,
+            max_interval_s=200.0,
+            keep_alive_s=10.0,
+        )
+        # Activity windows 0, 5, 10, and 15 imply three observed 50-second gaps.
+        counts = [0] * 20
+        for index in (0, 5, 10, 15):
+            counts[index] = 2
+        history = _hist(window_s=10.0, counts=counts, now=200.0)
+        assert policy.decide(history, _state()) == 1
+
+        history.counts = counts[:18]
+        history.now = 180.0
+        assert policy.decide(history, _state()) == 0
+
+    def test_ignores_unobserved_future_activity(self) -> None:
+        policy = HybridHistogram(
+            _cfg(init_time_s=1.0),
+            min_samples=1,
+            keep_alive_s=0.0,
+        )
+        history = _hist(window_s=10.0, counts=[1], now=100.0)
+        assert policy.decide(history, _state()) == 0
 
 
 # ---------------------------------------------------------------------------

@@ -24,6 +24,10 @@ While the simulator takes inspiration from AWS Lambda container lifecycles, it i
    - The Azure Functions Trace 2019 invocation counts are aggregated by minute. Expanding each minute's total with uniform arrival times is a deterministic-seed approximation, not an observed within-minute arrival pattern. Minute resolution hides sub-minute bursts and can understate synchronized arrivals, queueing, and cold-start pressure. Duration percentiles in the dataset describe weighted 30-second averages rather than individual invocations, so the inferred execution-time spread is approximate.
 8. **Benchmark v2 Real-Trace Window**:
    - To keep high-volume real workloads tractable, benchmark v2 uses only the first active one-minute slice for each selected function, not a full-day trace. Its one-factor-at-a-time sensitivity sweep does not measure interactions among decision interval, epsilon, headroom, and cost weight. The AWS-like (ASSUMED) option is a dimensionless relative-cost model, not an AWS billing estimate.
+9. **Causal Baseline Approximations**:
+   - `target_tracking` reacts at discrete decision ticks and estimates demand from busy instances plus queued requests converted to instance demand; it does not model AWS Application Auto Scaling's exact metrics, alarms, or cooldown timing.
+   - `scheduled` learns only from previous simulated days and has no profile for a given hour on the first day.
+   - `hybrid_histogram` infers idle gaps from non-empty decision windows, so its intervals are quantized and can hide multiple invocations within a window. It uses a simplified modal-gap rule and fixed keep-alive duration rather than the paper's full histogram parameterization, pattern-change detection, and ARIMA forecasting. It is an educational causal baseline, not a replication of the published policy.
 
 ---
 

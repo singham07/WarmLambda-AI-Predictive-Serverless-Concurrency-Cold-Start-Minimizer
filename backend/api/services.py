@@ -21,9 +21,12 @@ from backend.warmlambda.core.forecaster_registry import get_forecaster
 from backend.warmlambda.core.metrics import compute_metrics
 from backend.warmlambda.core.policies.base import Policy, SimState, TrafficHistory
 from backend.warmlambda.core.policies.fixed import FixedWarming
+from backend.warmlambda.core.policies.hybrid_histogram import HybridHistogram
 from backend.warmlambda.core.policies.no_warming import NoWarming
 from backend.warmlambda.core.policies.oracle import Oracle
 from backend.warmlambda.core.policies.reactive import Reactive
+from backend.warmlambda.core.policies.scheduled import Scheduled
+from backend.warmlambda.core.policies.target_tracking import TargetTracking
 from backend.warmlambda.core.simulator import SimResult, simulate
 from backend.warmlambda.core.traffic import Request, generate_trace
 
@@ -166,6 +169,15 @@ def instantiate_policy(
         policy = FixedWarming(n=n)
     elif policy_name == "reactive":
         policy = Reactive()
+    elif policy_name == "target_tracking":
+        policy = TargetTracking(
+            max_instances=cfg.max_instances,
+            concurrency_per_instance=cfg.concurrency_per_instance,
+        )
+    elif policy_name == "scheduled":
+        policy = Scheduled(cfg=cfg, headroom=headroom)
+    elif policy_name == "hybrid_histogram":
+        policy = HybridHistogram(cfg=cfg, headroom=headroom)
     elif policy_name in (
         "wl_forecast_only",
         "wl_correction_only",
