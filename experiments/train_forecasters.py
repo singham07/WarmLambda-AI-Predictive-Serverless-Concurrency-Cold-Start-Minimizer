@@ -1,121 +1,210 @@
-"""Train forecasting models using disjoint trace-seed groups."""
+"""Train quantile gradient-boosting models on grouped, time-split Azure traces."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import time
-from importlib import metadata
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
 
-import numpy as np
+import joblib
+from sklearn.ensemble import HistGradientBoostingRegressor
 
-from backend.warmlambda.core.config import SimConfig
-from backend.warmlambda.core.ml_dataset import build_dataset
-from backend.warmlambda.core.ml_forecaster import GRUForecaster, HGBForecaster
+from experiments.real_trace_forecasting import (
+    ABLATIONS,
+    TRAIN_DAYS,
+    VALIDATION_DAYS,
+    evaluate_split,
+    feature_names,
+    functions_as_json,
+    load_function_ids,
+    load_trace_counts,
+    materialize_split,
+    permutation_importance,
+    split_function_ids,
+    version_metadata,
+    write_rows,
+)
+from backend.warmlambda.core.real_traces import DEFAULT_DATA_DIR
 
 
-def _mae(model, X: np.ndarray, y: np.ndarray) -> float:
-    if isinstance(model, HGBForecaster):
-        predictions = model.predict_features(X)
-    else:
-        predictions = np.maximum(
-            0.0,
-            model.model.predict(
-                (np.log1p(np.maximum(X[:, :60], 0.0)) / model.input_scale).reshape(-1, 60, 1),
-                verbose=0,
-            ).ravel(),
-        )
-    return float(np.mean(np.abs(predictions - y[: len(predictions)])))
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_MANIFEST = ROOT / "experiments" / "selected_functions.json"
+DEFAULT_MODEL_DIR = ROOT / "models" / "real_trace"
+DEFAULT_RESULTS_DIR = ROOT / "results"
+
+MODEL_SPECS = (
+    ("lags_q50", "hgb_lags_q50.joblib", "lags_only", 0.50),
+    ("lags_rolling_q50", "hgb_lags_rolling_q50.joblib", "lags_rolling", 0.50),
+    ("full_q50", "hgb_full_q50.joblib", "lags_rolling_calendar", 0.50),
+    ("full_q90", "hgb_full_q90.joblib", "lags_rolling_calendar", 0.90),
+    ("full_q95", "hgb_full_q95.joblib", "lags_rolling_calendar", 0.95),
+)
 
 
-def main(reuse_models: bool = False) -> None:
-    """Train available models or revalidate existing artifacts and refresh metadata."""
-    seeds = list(range(1000, 1200))
-    scenarios = ("moderate", "high_load", "extreme", "periodic")
-    cfg = SimConfig()
-    started = time.perf_counter()
-    X, y, groups, meta = build_dataset(seeds, scenarios, cfg, window_s=10.0, k=60, randomize=True)
-    split = set(seeds[:160])
-    train_mask = np.isin(groups, list(split))
-    val_mask = ~train_mask
-    print(f"[train_forecasters] rows={len(y):,}, features={X.shape[1]}, train={train_mask.sum():,}, validation={val_mask.sum():,}")
-    print(f"[train_forecasters] group overlap={set(groups[train_mask]) & set(groups[val_mask])}")
-
-    model_dir = Path(__file__).resolve().parents[1] / "models"
-    model_dir.mkdir(exist_ok=True)
-    metadata_path = model_dir / "metadata.json"
-    previous_metadata = (
-        json.loads(metadata_path.read_text(encoding="utf-8"))
-        if reuse_models and metadata_path.exists()
-        else {}
+def _new_estimator(quantile: float, seed: int) -> HistGradientBoostingRegressor:
+    return HistGradientBoostingRegressor(
+        loss="quantile",
+        quantile=quantile,
+        learning_rate=0.1,
+        max_iter=100,
+        max_leaf_nodes=15,
+        l2_regularization=1.0,
+        early_stopping=False,
+        random_state=seed,
     )
-    results: dict[str, float | str] = {}
-    for name, model, filename in (
-        ("hgb", HGBForecaster(k=60, window_s=10.0), "hgb.joblib"),
-        ("hgb_q90", HGBForecaster(quantile=0.9, k=60, window_s=10.0), "hgb_q90.joblib"),
-    ):
-        fit_start = time.perf_counter()
-        if reuse_models:
-            model = HGBForecaster.load(model_dir / filename)
-        else:
-            model.fit(X[train_mask], y[train_mask], groups[train_mask])
-        validation_mae = _mae(model, X[val_mask], y[val_mask])
-        if not reuse_models:
-            model.save(model_dir / filename)
-        results[name] = validation_mae
-        activity = "validation_time_s" if reuse_models else "train_time_s"
-        print(f"[train_forecasters] {name}: validation MAE={validation_mae:.6f}, {activity}={time.perf_counter() - fit_start:.1f}")
 
-    try:
-        gru_path = model_dir / "gru.keras"
-        gru = GRUForecaster.load(gru_path) if reuse_models else GRUForecaster(k=60, window_s=10.0)
-        fit_start = time.perf_counter()
-        if not reuse_models:
-            gru.fit(X[train_mask], y[train_mask], groups[train_mask])
-        results["gru"] = _mae(gru, X[val_mask], y[val_mask])
-        if not reuse_models:
-            gru.save(gru_path)
-        activity = "validation_time_s" if reuse_models else "train_time_s"
-        print(f"[train_forecasters] gru: validation MAE={results['gru']:.6f}, {activity}={time.perf_counter() - fit_start:.1f}")
-    except (FileNotFoundError, RuntimeError) as exc:
-        results["gru"] = f"unavailable: {exc}"
-        print(f"[train_forecasters] {exc}; skipping GRU")
+
+def train(
+    data_dir: Path,
+    manifest_path: Path,
+    model_dir: Path,
+    results_dir: Path,
+    seed: int = 42,
+    chunk_rows: int = 16_384,
+) -> dict[str, Any]:
+    """Train models, evaluate on validation functions, and persist artifacts."""
+    started = time.perf_counter()
+    function_ids = load_function_ids(manifest_path)
+    function_groups = split_function_ids(function_ids, seed)
+    overlap = (
+        set(function_groups["train"]) & set(function_groups["validation"])
+        | set(function_groups["train"]) & set(function_groups["test"])
+        | set(function_groups["validation"]) & set(function_groups["test"])
+    )
+    if overlap:
+        raise RuntimeError(f"Function groups overlap: {sorted(overlap)[:3]}")
+
+    counts_by_function, data_hash = load_trace_counts(data_dir, function_ids)
+    model_dir.mkdir(parents=True, exist_ok=True)
+    model_metadata: dict[str, dict[str, Any]] = {}
+
+    with TemporaryDirectory(prefix="warmlambda-forecast-") as temp_name:
+        temp_dir = Path(temp_name)
+        x_train, y_train = materialize_split(
+            counts_by_function,
+            function_groups["train"],
+            TRAIN_DAYS,
+            "train",
+            temp_dir,
+            chunk_rows,
+        )
+        x_validation, y_validation = materialize_split(
+            counts_by_function,
+            function_groups["validation"],
+            VALIDATION_DAYS,
+            "validation",
+            temp_dir,
+            chunk_rows,
+        )
+
+        models: dict[str, HistGradientBoostingRegressor] = {}
+        for key, filename, ablation, quantile in MODEL_SPECS:
+            feature_count = ABLATIONS[ablation]
+            estimator = _new_estimator(quantile, seed)
+            estimator.fit(x_train[:, :feature_count], y_train)
+            artifact = model_dir / filename
+            joblib.dump(estimator, artifact)
+            models[key] = estimator
+            model_metadata[key] = {
+                "filename": filename,
+                "ablation": ablation,
+                "quantile": quantile,
+                "feature_count": feature_count,
+            }
+            print(
+                f"[train_forecasters] {key}: rows={len(y_train):,}, "
+                f"features={feature_count}, saved={artifact}"
+            )
+
+        validation_rows = evaluate_split(
+            counts_by_function,
+            function_groups["validation"],
+            VALIDATION_DAYS,
+            "validation",
+            models,
+        )
+        validation_csv = results_dir / "forecast_validation_real.csv"
+        write_rows(validation_csv, validation_rows)
+
+        importance_rows = permutation_importance(
+            models["full_q50"],
+            x_validation[:, :ABLATIONS["lags_rolling_calendar"]],
+            y_validation,
+            feature_names(),
+            seed=seed,
+        )
+        for row in importance_rows:
+            row["model"] = "hgb_full_q50"
+        importance_csv = results_dir / "forecast_feature_importance_real.csv"
+        write_rows(importance_csv, importance_rows)
+        train_rows = int(len(y_train))
+        validation_rows_count = int(len(y_validation))
+        del x_train, y_train, x_validation, y_validation
 
     metadata = {
-        **meta,
-        "training_seeds": seeds[:160],
-        "validation_seeds": seeds[160:],
-        "validation_metrics": results,
-        "training_time_s": (
-            previous_metadata.get("training_time_s", 0.0)
-            if reuse_models else time.perf_counter() - started
+        "schema_version": 1,
+        "dataset": "Azure Functions Trace 2019",
+        "data_hash": data_hash,
+        "data_hash_scope": (
+            "SHA-256 of selected function IDs and their canonical minute-count "
+            "vectors for days 01-14"
         ),
-        "training_mode": "revalidated" if reuse_models else "trained",
-        "library_versions": {
-            name: _version(name)
-            for name in ("numpy", "pandas", "scikit-learn", "joblib", "tensorflow")
+        "window_s": 60.0,
+        "minutes_per_day": 1440,
+        "function_split_seed": seed,
+        "function_groups": {
+            name: functions_as_json(ids) for name, ids in function_groups.items()
         },
+        "day_splits": {
+            "train": list(TRAIN_DAYS),
+            "validation": list(VALIDATION_DAYS),
+            "test": [12, 14],
+        },
+        "rows": {
+            "train": train_rows,
+            "validation": validation_rows_count,
+        },
+        "features": feature_names(),
+        "models": model_metadata,
+        "validation_metrics_csv": str(validation_csv),
+        "feature_importance_csv": str(importance_csv),
+        "validation_metrics": validation_rows,
+        "training_seconds": time.perf_counter() - started,
+        "library_versions": version_metadata(),
     }
+    metadata_path = model_dir / "metadata.json"
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
-    print(f"[train_forecasters] training_time_s={metadata['training_time_s']:.1f}")
+    print(
+        f"[train_forecasters] function groups train/validation/test="
+        f"{len(function_groups['train'])}/{len(function_groups['validation'])}/"
+        f"{len(function_groups['test'])}; overlap=0"
+    )
+    print(f"[train_forecasters] data_hash={data_hash}")
+    print(f"[train_forecasters] metadata={metadata_path}")
+    return metadata
 
 
-def _version(name: str) -> str:
-    candidates = (name, "tensorflow-cpu", "tensorflow_cpu") if name == "tensorflow" else (name,)
-    for candidate in candidates:
-        try:
-            return metadata.version(candidate)
-        except metadata.PackageNotFoundError:
-            continue
-    return "not installed"
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
+    parser.add_argument("--function-manifest", type=Path, default=DEFAULT_MANIFEST)
+    parser.add_argument("--model-dir", type=Path, default=DEFAULT_MODEL_DIR)
+    parser.add_argument("--results-dir", type=Path, default=DEFAULT_RESULTS_DIR)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--chunk-rows", type=int, default=16_384)
+    args = parser.parse_args()
+    train(
+        args.data_dir,
+        args.function_manifest,
+        args.model_dir,
+        args.results_dir,
+        seed=args.seed,
+        chunk_rows=args.chunk_rows,
+    )
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--reuse-models",
-        action="store_true",
-        help="Recompute held-out validation metrics from existing model artifacts without retraining",
-    )
-    main(reuse_models=parser.parse_args().reuse_models)
+    main()

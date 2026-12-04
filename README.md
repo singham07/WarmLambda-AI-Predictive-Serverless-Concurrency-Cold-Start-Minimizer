@@ -136,20 +136,33 @@ Run the automated simulation benchmark scripts directly from the repository root
    ```
    Output: `results/traffic_preview.png`.
 
-2. **Evaluate Traffic Forecasters**:
-   Benchmarks statistical and trained estimators against arrival history:
+2. **Train real-trace machine-learning forecasters**:
+   Install the Azure Functions Trace 2019 daily CSVs under `data/azure/`
+   first. If you have the supplied combined Feather archive, convert it with:
    ```bash
-   python -m experiments.eval_forecasters
+   python -m experiments.convert_azure_feather "C:\Users\username\Downloads\archive.zip"
    ```
-   Output: `results/forecast_eval.csv`.
-
-3. **Train machine-learning forecasters**:
-   Builds a cached randomized dataset, trains HGB mean/q90 forecasters and
-   optionally a GRU when TensorFlow is installed, using seed-group validation:
+   The converter writes the 14 invocation and duration CSV pairs expected by
+   the simulator; local dataset files are ignored by Git.
+   The command writes q50/q90/q95 models plus lag-only,
+   rolling-statistics, and calendar-feature ablations. It streams features in
+   chunks to temporary disk-backed arrays and records the selected-data hash,
+   metrics, split IDs, and library versions:
    ```bash
    python -m experiments.train_forecasters
    ```
-   Models and metadata are written to `models/`.
+   Models and metadata are written to `models/real_trace/`.
+
+3. **Evaluate Real-Trace Forecasters**:
+   Compares causal statistical baselines and trained quantile gradient-
+   boosting models using day-based and function-grouped Azure trace splits:
+   ```bash
+   python -m experiments.eval_forecasters
+   ```
+   The split is days 1-8 train, 9-11 validation, and 12-14 test; function IDs
+   are held out across groups. Output includes
+   `results/forecast_eval_real.csv` and
+   `results/forecast_feature_importance_real.csv`.
 
 4. **Run Baseline Policies**:
    Evaluates No-Warming, Fixed-Warming ($n \in \{1, 2, 5, 10, 20\}$), Reactive, and Oracle policies:

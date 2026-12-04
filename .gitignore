@@ -40,6 +40,9 @@ results/*.csv
 !results/final_metrics.csv
 !results/baselines.csv
 !results/forecast_eval.csv
+!results/forecast_eval_real.csv
+!results/forecast_validation_real.csv
+!results/forecast_feature_importance_real.csv
 !results/forecast_policy.csv
 
 # Public Azure Functions trace data (download locally; never commit)

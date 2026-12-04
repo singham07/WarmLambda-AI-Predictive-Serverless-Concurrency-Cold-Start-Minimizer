@@ -90,8 +90,15 @@ def _parse_function_id(row: dict[str, str | None], path: Path, row_number: int) 
     return values[0], values[1], values[2]
 
 
-def iter_invocation_rows(path: Path) -> Iterator[tuple[FunctionId, np.ndarray]]:
-    """Yield function IDs and validated 1,440-minute count vectors from a day CSV."""
+def iter_invocation_rows(
+    path: Path,
+    function_ids: set[FunctionId] | None = None,
+) -> Iterator[tuple[FunctionId, np.ndarray]]:
+    """Yield minute-count vectors for all rows or only requested function IDs.
+
+    With a filter, count values are validated only for selected IDs; row IDs and
+    duplicate IDs are still checked across the complete CSV.
+    """
     with path.open(newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
         _validate_header(reader, INVOCATION_COLUMNS, path)
@@ -101,6 +108,8 @@ def iter_invocation_rows(path: Path) -> Iterator[tuple[FunctionId, np.ndarray]]:
             if function_id in seen:
                 raise ValueError(f"{path}, row {row_number}: duplicate function ID {function_id!r}")
             seen.add(function_id)
+            if function_ids is not None and function_id not in function_ids:
+                continue
             raw_counts = [row.get(column) for column in MINUTE_COLUMNS]
             try:
                 counts = np.fromiter((int(value) for value in raw_counts if value is not None), dtype=np.int64)
@@ -112,7 +121,11 @@ def iter_invocation_rows(path: Path) -> Iterator[tuple[FunctionId, np.ndarray]]:
 
 
 def _read_function_counts(path: Path, function_id: FunctionId) -> np.ndarray | None:
-    matches = [counts for current_id, counts in iter_invocation_rows(path) if current_id == function_id]
+    matches = [
+        counts
+        for current_id, counts in iter_invocation_rows(path, {function_id})
+        if current_id == function_id
+    ]
     return matches[0] if matches else None
 
 

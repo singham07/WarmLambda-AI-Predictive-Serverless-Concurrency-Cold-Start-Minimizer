@@ -1,119 +1,188 @@
-"""Evaluate statistical and trained forecasters on standard and unseen traces."""
+"""Evaluate real-trace statistical and ML forecasters with walk-forward splits."""
 
 from __future__ import annotations
 
-import csv
-from collections import defaultdict
+import argparse
+import json
 from pathlib import Path
+from typing import Any
 
-import numpy as np
+import joblib
 
-from backend.warmlambda.core.config import SimConfig
-from backend.warmlambda.core.forecaster import (
-    EWMAForecaster,
-    SeasonalNaiveForecaster,
-    bin_trace_to_windows,
+from backend.warmlambda.core.real_traces import DEFAULT_DATA_DIR
+from experiments.real_trace_forecasting import (
+    TEST_DAYS,
+    VALIDATION_DAYS,
+    evaluate_split,
+    functions_as_json,
+    load_function_ids,
+    load_trace_counts,
+    split_function_ids,
+    write_rows,
 )
-from backend.warmlambda.core.forecaster_registry import get_forecaster
-from backend.warmlambda.core.ml_dataset import counts_to_features
-from backend.warmlambda.core.ml_forecaster import GRUForecaster, HGBForecaster
-from backend.warmlambda.core.traffic import SCENARIOS, generate_trace
 
 
-def _score(forecaster, counts: list[int], window_s: float, q90: bool = False) -> dict[str, float]:
-    actual = np.asarray(counts[1:], dtype=float) / window_s
-    if isinstance(forecaster, HGBForecaster):
-        features = np.asarray(
-            [counts_to_features(np.asarray(counts, dtype=np.float32), index, forecaster.k) for index in range(1, len(counts))]
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_MANIFEST = ROOT / "experiments" / "selected_functions.json"
+DEFAULT_MODEL_DIR = ROOT / "models" / "real_trace"
+DEFAULT_OUTPUT = ROOT / "results" / "forecast_eval_real.csv"
+
+
+def evaluate(
+    data_dir: Path,
+    manifest_path: Path,
+    model_dir: Path,
+    output_path: Path,
+) -> list[dict[str, Any]]:
+    metadata_path = model_dir / "metadata.json"
+    if not metadata_path.exists():
+        raise FileNotFoundError(
+            f"Real-trace model metadata is missing at {metadata_path}. "
+            "Run `python -m experiments.train_forecasters` first."
         )
-        predictions = forecaster.predict_features(features)
-    elif isinstance(forecaster, GRUForecaster):
-        features = np.asarray(
-            [counts_to_features(np.asarray(counts, dtype=np.float32), index, forecaster.k)[:forecaster.k] for index in range(1, len(counts))]
-        )
-        predictions = np.maximum(
-            0.0,
-            forecaster.model.predict(
-                (np.log1p(features) / forecaster.input_scale).reshape(-1, forecaster.k, 1),
-                verbose=0,
-            ).ravel(),
-        )
-    else:
-        predictions = np.asarray(
-            [forecaster.predict(counts[:index], window_s) for index in range(1, len(counts))],
-            dtype=float,
-        )
-    error = np.abs(predictions - actual)
-    denominator = np.abs(predictions) + np.abs(actual)
-    smape = np.mean(np.divide(2.0 * error, denominator, out=np.zeros_like(error), where=denominator > 0))
-    result = {
-        "mae": float(np.mean(error)),
-        "smape": float(smape),
-        "under_prediction_rate": float(np.mean(predictions < actual)),
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    if metadata.get("schema_version") != 1:
+        raise ValueError(f"Unsupported real-trace model metadata version in {metadata_path}")
+
+    function_ids = load_function_ids(manifest_path)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    selected_by_stratum = manifest.get("selected", {})
+    priority = manifest.get("criteria", {}).get(
+        "priority", list(selected_by_stratum)
+    )
+    function_strata: dict[tuple[str, str, str], str] = {}
+    for stratum in [*priority, *selected_by_stratum]:
+        for entry in selected_by_stratum.get(stratum, []):
+            function_id = tuple(str(entry[field]) for field in (
+                "HashOwner", "HashApp", "HashFunction"
+            ))
+            function_strata.setdefault(function_id, stratum)
+
+    function_groups = split_function_ids(function_ids, int(metadata["function_split_seed"]))
+    expected_groups = {
+        name: functions_as_json(ids) for name, ids in function_groups.items()
     }
-    if q90:
-        result["pinball_loss"] = float(np.mean(np.maximum(0.9 * (actual - predictions), (0.9 - 1.0) * (actual - predictions))))
-    return result
+    if metadata.get("function_groups") != expected_groups:
+        raise ValueError(
+            "The function manifest or split seed differs from the training run; "
+            "use the original manifest and seed."
+        )
+
+    counts_by_function, data_hash = load_trace_counts(data_dir, function_ids)
+    if data_hash != metadata.get("data_hash"):
+        raise ValueError(
+            "The selected Azure trace data hash differs from the training run; "
+            "retrain the models before evaluation."
+        )
+
+    models: dict[str, Any] = {}
+    for key, model_info in metadata["models"].items():
+        model_path = model_dir / model_info["filename"]
+        if not model_path.exists():
+            raise FileNotFoundError(
+                f"Trained model artifact is missing: {model_path}. "
+                "Run `python -m experiments.train_forecasters` first."
+            )
+        models[key] = joblib.load(model_path)
+
+    rows = []
+    for split_name, day_range in (
+        ("validation", VALIDATION_DAYS),
+        ("test", TEST_DAYS),
+    ):
+        split_functions = function_groups[split_name]
+        groupings: list[tuple[str, str, list[tuple[str, str, str]]]] = [
+            ("overall", "", split_functions)
+        ]
+        strata = sorted(
+            {function_strata.get(function_id, "unclassified") for function_id in split_functions}
+        )
+        groupings.extend(
+            (
+                "stratum",
+                stratum,
+                [
+                    function_id
+                    for function_id in split_functions
+                    if function_strata.get(function_id, "unclassified") == stratum
+                ],
+            )
+            for stratum in strata
+        )
+        for scope, stratum, grouped_functions in groupings:
+            split_rows = evaluate_split(
+                counts_by_function,
+                grouped_functions,
+                day_range,
+                split_name,
+                models,
+            )
+            for row in split_rows:
+                row["scope"] = scope
+                row["stratum"] = stratum
+                row["data_hash"] = data_hash
+                row["day_start"] = day_range[0]
+                row["day_end"] = day_range[1]
+            rows.extend(split_rows)
+
+    write_rows(output_path, rows)
+    print(f"[eval_forecasters] Wrote {len(rows)} rows to {output_path}")
+    print("split | forecaster | MAE | RMSE | MAE/noise floor | burst MAE | q90 coverage")
+    for row in rows:
+        if row["split"] != "test" or row["scope"] != "overall":
+            continue
+        coverage = row["coverage_q90"]
+        coverage_text = "n/a" if coverage is None else f"{coverage:.3f}"
+        print(
+            f"{row['split']:4} | {row['forecaster']:22} | {row['mae']:.6f} | "
+            f"{row['rmse']:.6f} | {row['mae_over_poisson_noise_floor']} | "
+            f"{row['burst_mae']} | {coverage_text}"
+            + (" MISCalibrated" if row["q90_miscalibrated"] else "")
+        )
+
+    test_metrics = {
+        row["forecaster"]: row
+        for row in rows
+        if row["split"] == "test" and row["scope"] == "overall"
+    }
+    if "hgb" in test_metrics and "ewma" in test_metrics:
+        ml_mae = test_metrics["hgb"]["mae"]
+        ewma_mae = test_metrics["ewma"]["mae"]
+        comparison = (
+            (ewma_mae - ml_mae) / ewma_mae * 100.0 if ewma_mae > 0 else 0.0
+        )
+        verdict = "lower" if ml_mae < ewma_mae else "not lower"
+        print(
+            f"[eval_forecasters] Test verdict: HGB full MAE is {verdict} than "
+            f"EWMA ({ml_mae:.6f} vs {ewma_mae:.6f}; {comparison:+.2f}% change)."
+        )
+    if any(row["split"] == "test" and row["scope"] == "stratum" for row in rows):
+        print("[eval_forecasters] Test MAE by stratum (HGB vs EWMA):")
+        for stratum in sorted({row["stratum"] for row in rows if row["split"] == "test"}):
+            stratum_metrics = {
+                row["forecaster"]: row
+                for row in rows
+                if row["split"] == "test"
+                and row["scope"] == "stratum"
+                and row["stratum"] == stratum
+                and row["forecaster"] in {"ewma", "hgb"}
+            }
+            if {"ewma", "hgb"} <= stratum_metrics.keys():
+                print(
+                    f"  {stratum}: HGB={stratum_metrics['hgb']['mae']:.6f}, "
+                    f"EWMA={stratum_metrics['ewma']['mae']:.6f}"
+                )
+    return rows
 
 
 def main() -> None:
-    """Write per-trace metrics and print means for both test distributions."""
-    results_dir = Path(__file__).resolve().parents[1] / "results"
-    results_dir.mkdir(exist_ok=True)
-    window_s = 10.0
-    model_factories = {
-        "ewma": lambda: EWMAForecaster(alpha=0.4),
-        "ewma_trend": lambda: EWMAForecaster(alpha=0.4, trend=True, beta=0.2),
-        "seasonal": lambda: SeasonalNaiveForecaster(period_windows=60),
-    }
-    for name in ("hgb", "hgb_q90", "gru"):
-        model_factories[name] = lambda name=name: get_forecaster(name)
-
-    rows: list[dict[str, object]] = []
-    available_models = {}
-    for name, factory in model_factories.items():
-        try:
-            available_models[name] = factory()
-        except (FileNotFoundError, RuntimeError) as exc:
-            print(f"[eval_forecasters] skipping {name}: {exc}")
-
-    for dataset, seeds, randomize in (
-        ("standard", range(20), False),
-        ("unseen", range(2000, 2020), True),
-    ):
-        for scenario in SCENARIOS:
-            for seed in seeds:
-                cfg = SimConfig()
-                trace = generate_trace(scenario, cfg, seed, randomize=randomize)
-                counts = bin_trace_to_windows(trace, cfg.duration_s, window_s)
-                for name, model in available_models.items():
-                    metrics = _score(model, counts, window_s, q90=name == "hgb_q90")
-                    rows.append({"dataset": dataset, "scenario": scenario, "seed": seed, "forecaster": name, **metrics})
-
-    fieldnames = ["dataset", "scenario", "seed", "forecaster", "mae", "smape", "under_prediction_rate", "pinball_loss"]
-    with (results_dir / "forecast_eval.csv").open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fieldnames)
-        writer.writeheader()
-        for row in rows:
-            writer.writerow({field: row.get(field, "") for field in fieldnames})
-
-    grouped: dict[tuple[str, str, str], list[dict[str, object]]] = defaultdict(list)
-    for row in rows:
-        grouped[(str(row["dataset"]), str(row["scenario"]), str(row["forecaster"]))].append(row)
-    print("dataset | scenario | forecaster | MAE | sMAPE | under_prediction_rate | q90_pinball")
-    print("--------+----------+------------+-----+-------+------------------------+------------")
-    for key, values in sorted(grouped.items()):
-        means = {
-            metric: np.mean([float(value[metric]) for value in values if metric in value])
-            for metric in ("mae", "smape", "under_prediction_rate", "pinball_loss")
-            if any(metric in value for value in values)
-        }
-        print(
-            f"{key[0]:8} | {key[1]:8} | {key[2]:10} | {means['mae']:.4f} | "
-            f"{means['smape']:.4f} | {means['under_prediction_rate']:.4f} | "
-            f"{means.get('pinball_loss', float('nan')):.4f}"
-        )
-    print(f"[eval_forecasters] Wrote {len(rows)} rows to {results_dir / 'forecast_eval.csv'}")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
+    parser.add_argument("--function-manifest", type=Path, default=DEFAULT_MANIFEST)
+    parser.add_argument("--model-dir", type=Path, default=DEFAULT_MODEL_DIR)
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    args = parser.parse_args()
+    evaluate(args.data_dir, args.function_manifest, args.model_dir, args.output)
 
 
 if __name__ == "__main__":
