@@ -188,6 +188,16 @@ Run the automated simulation benchmark scripts directly from the repository root
    `results/realistic_summary.md`, `results/pareto.csv`, and figures under
    `results/figures/`.
 
+9. **Run the v2 benchmark and sensitivity sweep**:
+   ```bash
+   python -m experiments.run_benchmark_v2
+   ```
+   Requires the Azure Functions Trace 2019 files under `data/azure/`; use
+   `--synthetic-only` to run without them. Writes `results/benchmark_v2.csv`
+   and `results/benchmark_v2_outcomes.png`. The optional
+   `--cost-mode aws-like-assumed` uses an explicitly assumed idle-to-busy
+   cost ratio and does not report real provider prices.
+
 ---
 
 ## Running Tests

@@ -123,6 +123,19 @@ def test_absent_function_day_contributes_no_requests(azure_fixture: Path) -> Non
     assert all(request.arrival_s < 60 for request in trace)
 
 
+def test_minute_range_extracts_a_bounded_slice(azure_fixture: Path) -> None:
+    trace = generate_trace(
+        FUNCTION_ID,
+        (2, 2),
+        seed=12,
+        data_dir=azure_fixture,
+        minute_range=(1, 2),
+    )
+
+    assert len(trace) == 1
+    assert 0 <= trace[0].arrival_s < 60
+
+
 def test_missing_data_has_download_instruction(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="Download.*extract"):
         generate_trace(FUNCTION_ID, (1, 1), seed=0, data_dir=tmp_path)

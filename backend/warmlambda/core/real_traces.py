@@ -33,7 +33,6 @@ INVOCATION_COLUMNS = (*FUNCTION_ID_FIELDS, "Trigger", *MINUTE_COLUMNS)
 DURATION_COLUMNS = (*FUNCTION_ID_FIELDS, "Average")
 _INVOCATION_FILE = re.compile(r"^invocations_per_function_md\.anon\.d(\d{2})\.csv$")
 _DURATION_FILE = re.compile(r"^function_durations_percentiles\.anon\.d(\d{2})\.csv$")
-_SECONDS_PER_DAY = 24 * 60 * 60
 _DEFAULT_MEAN_EXEC_S = 0.2
 _DEFAULT_EXEC_SIGMA = 0.5
 
@@ -161,6 +160,7 @@ def generate_trace(
     data_dir: Path = DEFAULT_DATA_DIR,
     fallback_mean_exec_s: float = _DEFAULT_MEAN_EXEC_S,
     fallback_exec_sigma: float = _DEFAULT_EXEC_SIGMA,
+    minute_range: tuple[int, int] = (0, 1440),
 ) -> list[Request]:
     """Generate a simulator-compatible trace for one function over inclusive days.
 
@@ -169,21 +169,27 @@ def generate_trace(
         day_range: Inclusive dataset-day pair, e.g. ``(1, 3)``.
         seed: Seed for arrival placement and execution-time sampling.
         data_dir: Directory containing the extracted dataset files.
+        minute_range: Zero-based, half-open minute slice within each day.
         fallback_mean_exec_s: Lognormal mean if that day's duration row is absent.
         fallback_exec_sigma: Lognormal sigma used without valid duration percentiles.
 
-    Returned timestamps start at zero for the first requested day. Duration
-    ``Average`` values in the dataset are milliseconds; execution-time
-    percentiles describe 30-second averages, so their IQR is only an
-    approximation of individual-invocation spread. A function absent from a
-    requested day's invocation file contributes no requests for that day.
+    Returned timestamps start at zero for the selected minutes of the first
+    requested day; selected slices from multiple days are concatenated.
+    Duration ``Average`` values in the dataset are milliseconds;
+    execution-time percentiles describe 30-second averages, so their IQR is
+    only an approximation of individual-invocation spread. A function absent
+    from a requested day's invocation file contributes no requests for that day.
     """
-    if (
-        len(day_range) != 2
-        or not all(isinstance(day, int) for day in day_range)
-        or not 1 <= day_range[0] <= day_range[1] <= 14
-    ):
+    if len(day_range) != 2 or not all(isinstance(day, int) for day in day_range):
         raise ValueError("day_range must be an inclusive (start_day, end_day) pair in 1..14")
+    if not 1 <= day_range[0] <= day_range[1] <= 14:
+        raise ValueError("day_range must be an inclusive (start_day, end_day) pair in 1..14")
+    if (
+        len(minute_range) != 2
+        or not all(isinstance(minute, int) for minute in minute_range)
+        or not 0 <= minute_range[0] < minute_range[1] <= 1440
+    ):
+        raise ValueError("minute_range must be a non-empty zero-based half-open range within 0..1440")
     for name, value in (
         ("fallback_mean_exec_s", fallback_mean_exec_s),
         ("fallback_exec_sigma", fallback_exec_sigma),
@@ -216,15 +222,15 @@ def generate_trace(
             if day in duration_files else None
         )
         mean_exec_s, sigma = duration_stats or (fallback_mean_exec_s, fallback_exec_sigma)
-        day_offset = (day - start_day) * _SECONDS_PER_DAY
+        day_offset = (day - start_day) * (minute_range[1] - minute_range[0]) * 60
 
-        for minute, count in enumerate(counts):
+        for minute, count in enumerate(counts[minute_range[0]:minute_range[1]], start=minute_range[0]):
             number = int(count)
             if not number:
                 continue
             arrivals = rng.uniform(
-                day_offset + minute * 60,
-                day_offset + (minute + 1) * 60,
+                day_offset + (minute - minute_range[0]) * 60,
+                day_offset + (minute - minute_range[0] + 1) * 60,
                 size=number,
             )
             mu = math.log(mean_exec_s) - 0.5 * sigma**2

@@ -81,6 +81,28 @@ bursty/sparse functions, and top-decile mean rate for high-volume functions.
 The selection uses the full 14-day trace; correlations use matching hourly
 totals on adjacent days.
 
+## 2.2 Benchmark v2
+
+`python -m experiments.run_benchmark_v2` evaluates every synthetic scenario
+and one first-active-minute slice from each committed Azure function stratum.
+The real dataset must be installed locally under `data/azure/`. The sweep
+crosses all requested `init_time_s` and `idle_timeout_s` values, then varies
+decision interval, epsilon, headroom, and warm cost weight one factor at a
+time around the documented reference configuration. Outputs are
+`results/benchmark_v2.csv` and `results/benchmark_v2_outcomes.png`.
+
+The CSV compares `wl_full` and `wl_quantile_full` against the best of
+No-Warming, Fixed-5, and Reactive separately for each reported metric. Values
+within 1% relative difference count as ties; p50/p95/p99 latency, cold-start
+rate, burst cold starts, SLO violation rate, drop rate, and cost are lower-is-
+better, while utilization is higher-is-better. Use `--synthetic-only` if the
+public traces are unavailable. The default cost mode retains the simulator's
+dimensionless cost. `--cost-mode aws-like-assumed` instead labels cost as
+**AWS-like (ASSUMED)** and computes busy seconds at weight 1, idle warm seconds
+at the selected idle-to-busy ratio (0.25, 0.5, or 1.0), and initialization
+seconds at weight 1. This is a relative model only and never represents
+provider prices or dollars.
+
 ## 3. Policy Assumptions and Capacity Quantiles
 
 The `wl_littles_law` baseline uses Little's Law from queueing theory:
@@ -110,6 +132,6 @@ $$P(X > N) \leq \epsilon,\quad X \sim \text{Poisson}(\lambda \cdot \min(W,L))$$
 ## 4. Cost Model Assumptions
 
 1. **Dimensionless Units**: Costs are computed as total instance-seconds weighted by state:
-   $$\text{Total Cost} = (\text{busy\_seconds} \cdot \text{busy\_cost\_weight}) + (\text{idle\_warm\_seconds} \cdot \text{warm\_cost\_weight}) + (\text{init\_seconds} \cdot \text{busy\_cost\_weight})$$
+   $$\text{Total Cost} = (\text{busy\_seconds} \cdot \text{busy\_cost\_weight}) + ((\text{idle\_warm\_seconds} + \text{init\_seconds}) \cdot \text{warm\_cost\_weight})$$
 2. **Billing Equivalence**: We assume maintaining an idle warm container incurs resource cost comparable to an active container (`warm_cost_weight = 1.0`). In platforms with discounted provisioned pricing, `warm_cost_weight` can be adjusted downward (e.g. 0.25 to 0.50).
 3. **No Financial Claims**: The calculated cost is an internal relative metric to evaluate cost-performance trade-offs across policies under equal assumptions. It does not map to dollar pricing on any public cloud.
