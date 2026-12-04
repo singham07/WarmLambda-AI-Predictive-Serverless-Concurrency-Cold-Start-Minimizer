@@ -312,8 +312,16 @@ warmlambda/
 ├── pytest.ini                 # Pytest configuration
 ├── requirements.txt           # Python dependency specifications
 └── README.md                  # Project overview and instructions
+## Testing
+
+
 ```
+<<<<<<< HEAD
 
 ML workflow commands remain available through `python -m experiments.train_forecasters`,
 `python -m experiments.eval_forecasters`, and `python -m experiments.select_functions`.
 Their implementations and generated model files live under `models/`.
+=======
+Thanks for reviewing my Project !!!!!!
+Thank You!
+>>>>>>> fd2a0b92c39bb735439929c6cf90d285cafe34ef
