@@ -308,5 +308,21 @@ warmlambda/
 ├── pytest.ini                 # Pytest configuration
 ├── requirements.txt           # Python dependency specifications
 └── README.md                  # Project overview and instructions
+## Testing
+
+The project includes automated tests for:
+
+- API functionality
+- Configuration validation
+- Forecasting accuracy
+- Metrics calculation
+- Policy validation
+- Traffic simulation
+- Future data leakage prevention
+
+Run tests using:
+
+```bash
+pytest
 ```
 Thanks for reviewing my Project !!!
