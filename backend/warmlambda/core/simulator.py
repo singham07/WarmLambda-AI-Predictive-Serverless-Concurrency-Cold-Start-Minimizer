@@ -662,7 +662,10 @@ def _complete_interval_records(
         [] for _ in range(n_intervals)
     ]
     for request in requests:
-        index = int(request.arrival_s / cfg.decision_interval_s)
+        if request.arrival_s >= cfg.duration_s:
+            index = n_intervals - 1
+        else:
+            index = int(request.arrival_s / cfg.decision_interval_s)
         if 0 <= index < n_intervals:
             requests_by_interval[index].append(request)
 

@@ -32,6 +32,7 @@ BASELINE_POLICIES = (
     "hybrid_histogram",
     "oracle",
 )
+POLICY_ORDER = (*BASELINE_POLICIES, *CANDIDATE_POLICIES)
 REFERENCE_CONFIGURATION = {
     "init_time_s": 1.0,
     "idle_timeout_s": 10.0,
@@ -163,12 +164,9 @@ def _default_case_summary(
     for scenario_index, scenario in enumerate(scenarios):
         scenario_rows = [row for row in rows if str(row["scenario"]) == scenario]
         policies = {str(row["policy"]) for row in scenario_rows}
-        for candidate in CANDIDATE_POLICIES:
-            if candidate not in policies:
-                continue
-            for baseline_index, baseline in enumerate(BASELINE_POLICIES):
-                if baseline not in policies:
-                    continue
+        ordered_policies = [policy for policy in POLICY_ORDER if policy in policies]
+        for candidate_index, candidate in enumerate(ordered_policies):
+            for baseline_index, baseline in enumerate(ordered_policies[:candidate_index]):
                 baseline_rows, candidate_rows, clusters = _pair_rows(
                     scenario_rows, case_id, baseline, candidate
                 )
@@ -558,16 +556,17 @@ def write_summary_v2(
         "mean cost. An undefined ratio means the comparator has zero or "
         "unavailable cost.",
         "",
-        "## Paired candidate comparisons",
+        "## Paired policy comparisons",
         "",
-        "Gap-closed columns show candidate-minus-baseline estimates and 95% "
+        "Every unordered pair of policies in the reference case appears once. "
+        "Gap-closed columns show policy-minus-comparator estimates and 95% "
         "CIs. Raw cold-start and p99 differences are also shown as "
-        "candidate-minus-baseline; negative values favor the candidate. "
+        "policy-minus-comparator; negative values favor the policy. "
         "The efficiency column is cold starts avoided per extra "
         "instance-second versus no-warming. Cost differences are paired "
         "candidate-minus-baseline instance-cost units.",
         "",
-        "| Scenario / real-trace group | Candidate | Baseline | n pairs / clusters | "
+        "| Scenario / real-trace group | Policy | Comparator | n pairs / clusters | "
         "Cold-start gap closed Δ (95% CI) | Verdict | p99 gap closed Δ (95% CI) | "
         "Verdict | Δ cold starts (95% CI) | Δ p99 seconds (95% CI) | "
         "Δ cost (95% CI) | Cost ratio | Avoided starts / extra instance-second |",

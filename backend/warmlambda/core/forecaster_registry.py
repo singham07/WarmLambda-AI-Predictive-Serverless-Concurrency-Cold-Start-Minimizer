@@ -10,10 +10,19 @@ from backend.warmlambda.core.forecaster import (
     PersistenceForecaster,
     SeasonalNaiveForecaster,
 )
-from backend.warmlambda.core.ml_forecaster import GRUForecaster, HGBForecaster
+from models.forecasting.ml_forecaster import GRUForecaster, HGBForecaster
 
 
-MODEL_DIR = Path(__file__).resolve().parents[3] / "models"
+MODEL_DIR = Path(__file__).resolve().parents[3] / "models" / "artifacts"
+FORECASTER_NAMES = (
+    "hgb",
+    "hgb_q90",
+    "ewma",
+    "ewma_trend",
+    "seasonal",
+    "persistence",
+    "gru",
+)
 
 
 def default_model_name() -> str:
@@ -54,6 +63,5 @@ def get_forecaster(
             )
         return GRUForecaster.load(path)
     raise ValueError(
-        "Unknown forecaster {!r}; choose hgb, hgb_q90, ewma, ewma_trend, "
-        "seasonal, persistence, or gru".format(name)
+        f"Unknown forecaster {name!r}; choose {', '.join(FORECASTER_NAMES)}"
     )

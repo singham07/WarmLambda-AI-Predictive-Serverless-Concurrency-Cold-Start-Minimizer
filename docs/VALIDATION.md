@@ -2,7 +2,7 @@
 
 This document describes the validation methodology, deterministic testing principles, and automated test cases that ensure simulator correctness.
 
-All 157 test cases in the test suite run with:
+All 277 test cases in the test suite run with:
 
 ```bash
 pytest
@@ -76,21 +76,43 @@ In [tests/test_policies.py](../tests/test_policies.py) (`TestFixedMonotonicity`)
 
 ## 4. Strict Proof of No Future Data Leakage
 
-To guarantee that predictive policies do not cheat by inspecting future requests, [tests/test_no_future_leak.py](../tests/test_no_future_leak.py) conducts a causal perturbation proof:
+In [tests/test_no_future_leak.py](../tests/test_no_future_leak.py), causal
+perturbation tests keep the prefix unchanged, alter only later arrivals, and
+compare policy decisions through the cutoff. Coverage includes the predictive
+WarmLambda variants, target tracking, and hybrid histogram; a multi-day
+schedule test confirms `scheduled` uses the completed prior-day profile.
 
-1. **Baseline Run**: Generate a realistic 200 s trace under the `moderate` scenario. Run `WarmLambdaPolicy` and record all decision ticks up to $T = 60.0$ s.
-2. **Future Perturbation**:
-   - Keep the past traffic ($t \le T$) 100% identical.
-   - Drastically mutate future traffic ($t > T$): double all future arrivals and inject a massive sudden burst of 200 requests at $t = T + 1.0$ s.
-3. **Re-Run**: Run a fresh `WarmLambdaPolicy` instance on the modified trace.
-4. **Causality Assertion**:
-   - The decision target at tick $T$, as well as all decisions at ticks prior to $T$, remain **100% bitwise identical**:
-     $$\text{Decision}_{\text{orig}}(t) == \text{Decision}_{\text{perturbed}}(t) \quad \forall t \le T$$
-   - Decisions for $t > T$ diverge significantly, proving the policy is responsive to future changes only after they cross the decision horizon.
+The oracle check in [tests/test_policies.py](../tests/test_policies.py) compares
+its cold-start count to every causal policy for each of the six registered
+synthetic scenarios. The tested oracle uses future arrivals and assumes ideal
+instant provisioning; it is deliberately not included in the causal checks.
 
 ---
 
-## 5. Determinism and Reproducibility by Seed
+## 5. Statistical, Data, Registry, and API Checks
+
+- **Poisson capacity sizing**: [tests/test_capacity_plan.py](../tests/test_capacity_plan.py)
+  checks known quantiles at several Poisson means and verifies both the
+  overflow bound and the minimal-capacity condition.
+- **Azure fixture loading**: [tests/test_real_traces.py](../tests/test_real_traces.py)
+  validates the real column schema, seeded minute expansion, duration
+  statistics, missing-duration behavior, and clear missing-data diagnostics
+  using temporary synthetic CSV fixtures.
+- **Bootstrap sanity**: [tests/test_stats.py](../tests/test_stats.py) verifies
+  exact confidence intervals for constant paired differences, cluster
+  resampling, invalid-pair handling, and the 10,000-resample minimum.
+- **Registry and API model failures**:
+  [tests/test_ml_forecasting.py](../tests/test_ml_forecasting.py) verifies a
+  missing model artifact raises an explicit error. API tests verify that
+  unknown model names fail schema validation, missing artifacts return HTTP
+  503 with training instructions, and responses identify the active forecaster.
+- **API response contracts**: [tests/test_api.py](../tests/test_api.py) exercises
+  request validation, response schemas, policy routes, real-trace errors, and
+  benchmark confidence-interval payloads.
+
+---
+
+## 6. Determinism and Reproducibility by Seed
 
 In [tests/test_traffic.py](../tests/test_traffic.py):
 

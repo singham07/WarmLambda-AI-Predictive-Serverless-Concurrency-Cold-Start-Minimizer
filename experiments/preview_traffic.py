@@ -48,6 +48,15 @@ _DESCRIPTIONS = {
     "periodic":  "Base 5 req/s · 60 % sine (period 600 s)",
 }
 
+_PALETTE.update({
+    "scheduled_bursts": "#8172B2",
+    "daily_cycle": "#CCB974",
+})
+_DESCRIPTIONS.update({
+    "scheduled_bursts": "Base 1 req/s · 12 req/s bursts, 60 s every 600 s",
+    "daily_cycle": "0.5-20 req/s · compressed daily cycle (period 1800 s)",
+})
+
 
 def main() -> None:
     cfg = SimConfig(duration_s=3600.0)

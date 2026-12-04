@@ -100,6 +100,19 @@ def main() -> None:
 
     combined_rows.extend(forecast_rows)
 
+    final_metrics_path = results_dir / "final_metrics.csv"
+    combined_fieldnames = list(dict.fromkeys(
+        key for row in combined_rows for key in row
+    ))
+    with final_metrics_path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=combined_fieldnames)
+        writer.writeheader()
+        writer.writerows(combined_rows)
+    print(
+        f"[run_forecast_policy] Wrote {len(combined_rows)} combined rows "
+        f"to {final_metrics_path}"
+    )
+
     # Group metrics by (scenario, policy)
     cold_start_sum: dict[tuple[str, str], float] = defaultdict(float)
     cost_sum: dict[tuple[str, str], float] = defaultdict(float)

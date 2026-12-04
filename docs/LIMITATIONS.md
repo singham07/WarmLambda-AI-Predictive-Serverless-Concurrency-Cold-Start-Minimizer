@@ -31,6 +31,10 @@ While the simulator takes inspiration from AWS Lambda container lifecycles, it i
 10. **Benchmark-v2 Statistical Power**:
    - Confidence intervals resample independent seed clusters for synthetic scenarios and function clusters for Azure traces. Repeated runs of one function or seed are not independent samples. The default five real functions per stratum and five synthetic seeds provide limited cluster counts, so intervals may be wide and cannot support strong population-level claims. The bootstrap quantifies variability across those sampled clusters; it does not account for model misspecification, trace selection bias, or uncertainty in the simulator assumptions.
    - Gap-closed values are undefined when no-warming and oracle have equal cold-start counts or p99 latency. Such pairs are excluded from that metric's interval, and sparse valid pairs can make the comparison unavailable. Pareto error bars are marginal 95% intervals, not a joint confidence region or a statistical test of Pareto dominance.
+11. **Reproduction Scope**:
+   - `python -m experiments.run_all` fixes experiment order and seeds, but real-trace outputs are reproducible only with the same local dataset files, selected-function manifest rules, and compatible dependency versions. The dataset is intentionally not committed.
+   - Benchmark-v2 evaluates independent seeds in parallel (up to four workers by default) and writes completed-seed checkpoints to `results/benchmark_v2.partial.csv`. A later run starts over rather than resuming from that partial file.
+   - The bootstrap intervals describe the sampled functions and seeds; they do not establish population-wide or production performance. Oracle is a simulator-only lower bound on cold starts under the tested model, not an achievable policy or a proof about cloud platforms.
 
 ---
 

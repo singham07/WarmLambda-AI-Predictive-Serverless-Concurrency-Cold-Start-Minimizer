@@ -237,8 +237,8 @@
       "feature_count": 71
     }
   },
-  "validation_metrics_csv": "C:\\warmlambda\\results\\forecast_validation_real.csv",
-  "feature_importance_csv": "C:\\warmlambda\\results\\forecast_feature_importance_real.csv",
+  "validation_metrics_csv": "models/results/forecast_validation_real.csv",
+  "feature_importance_csv": "models/results/forecast_feature_importance_real.csv",
   "validation_metrics": [
     {
       "split": "validation",
@@ -395,7 +395,6 @@
       "q90_miscalibrated": true
     }
   ],
-  "training_seconds": 123.74123539996799,
   "library_versions": {
     "python": "3.12.10",
     "numpy": "2.5.4",

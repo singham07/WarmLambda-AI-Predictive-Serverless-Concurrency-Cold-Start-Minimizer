@@ -151,6 +151,8 @@ class TestNoFutureDataLeakage:
     @pytest.mark.parametrize(
         "policy_name",
         [
+            "target_tracking",
+            "hybrid_histogram",
             "wl_littles_law",
             "wl_quantile_forecast_only",
             "wl_quantile_full",
@@ -208,3 +210,38 @@ class TestNoFutureDataLeakage:
             for result in results
         ]
         assert after_time[0] != after_time[1]
+
+    def test_scheduled_policy_uses_only_completed_prior_day_profile(self) -> None:
+        cfg = SimConfig(
+            duration_s=93_600.0,
+            decision_interval_s=3_600.0,
+            idle_timeout_s=100_000.0,
+        )
+        decision_time = 86_400.0
+        first_day = [
+            Request(index, hour * 3_600.0 + 0.5, 0.2)
+            for index, hour in enumerate(range(24))
+        ]
+        base_trace = first_day + [Request(24, decision_time + 1.0, 0.2)]
+        changed_trace = base_trace + [
+            Request(25 + index, decision_time + 2.0 + index * 0.01, 0.2)
+            for index in range(100)
+        ]
+
+        results = []
+        for trace in (base_trace, changed_trace):
+            policy, _ = instantiate_policy(
+                "scheduled", trace, cfg, model="ewma"
+            )
+            results.append(simulate(trace, policy, cfg))
+
+        decisions = [
+            [
+                (record.t, record.target)
+                for record in result.intervals
+                if record.t <= decision_time
+            ]
+            for result in results
+        ]
+        assert decisions[0] == decisions[1]
+        assert dict(decisions[0])[decision_time] == 1

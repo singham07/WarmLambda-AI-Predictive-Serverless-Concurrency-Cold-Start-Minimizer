@@ -32,7 +32,9 @@ def main() -> None:
                 "reactive": Reactive(),
             }
             for name in ("wl_forecast_only", "wl_full"):
-                policies[name], _ = instantiate_policy(name, trace, cfg)
+                policies[name], _ = instantiate_policy(
+                    name, trace, cfg, model="ewma"
+                )
             for name, policy in policies.items():
                 aggregates[(scenario, name)].append(
                     compute_metrics(simulate(trace, policy, cfg), cfg)

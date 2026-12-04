@@ -8,9 +8,21 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field, field_validator, model_validator
-from backend.warmlambda.core.forecaster_registry import default_model_name
+from backend.warmlambda.core.forecaster_registry import (
+    FORECASTER_NAMES,
+    default_model_name,
+)
 
 DISCLAIMER: str = "Simulated estimates under stated assumptions; not real AWS costs."
+
+
+def _validate_forecaster_name(value: str) -> str:
+    if value not in FORECASTER_NAMES:
+        raise ValueError(
+            f"Unknown forecaster {value!r}; choose {', '.join(FORECASTER_NAMES)}"
+        )
+    return value
+
 
 VALID_SCENARIOS = {
     "moderate", "high_load", "extreme", "periodic",
@@ -109,6 +121,11 @@ class RunRequest(BaseModel):
             return 5
         return v
 
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, value: str) -> str:
+        return _validate_forecaster_name(value)
+
 
 class CompareRequest(BaseModel):
     """Request payload for /compare."""
@@ -151,6 +168,11 @@ class CompareRequest(BaseModel):
             )
         return v
 
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, value: str) -> str:
+        return _validate_forecaster_name(value)
+
 
 class RealTraceRunRequest(BaseModel):
     """Run policies against one function from Azure Functions Trace 2019."""
@@ -185,6 +207,11 @@ class RealTraceRunRequest(BaseModel):
         if any(not item.strip() for item in value):
             raise ValueError("function_id must contain three non-empty hash fields")
         return tuple(item.strip() for item in value)
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, value: str) -> str:
+        return _validate_forecaster_name(value)
 
     @model_validator(mode="after")
     def validate_trace_window(self) -> "RealTraceRunRequest":

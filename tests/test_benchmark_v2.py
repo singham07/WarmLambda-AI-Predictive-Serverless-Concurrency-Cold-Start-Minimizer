@@ -206,7 +206,17 @@ def test_run_case_reports_metrics_outcomes_and_writes_figure(tmp_path: Path) -> 
 
     summary_text = summary_path.read_text(encoding="utf-8")
     assert summaries
+    assert len(summaries) == len(rows) * (len(rows) - 1) // 2
+    assert {
+        frozenset((summary["candidate"], summary["baseline"]))
+        for summary in summaries
+    } == {
+        frozenset((first["policy"], second["policy"]))
+        for index, first in enumerate(rows)
+        for second in rows[index + 1:]
+    }
     assert "paired 95% cluster bootstrap" in summary_text
+    assert "Every unordered pair of policies" in summary_text
     assert "Δ cost (95% CI)" in summary_text
     assert "Cost ratio" in summary_text
     assert "no significant difference" in summary_text

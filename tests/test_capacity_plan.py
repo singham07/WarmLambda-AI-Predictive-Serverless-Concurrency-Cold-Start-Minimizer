@@ -7,13 +7,34 @@ import io
 import math
 
 from fastapi.testclient import TestClient
+from scipy.stats import poisson
 
 from backend.api.main import app
+from backend.warmlambda.core.capacity import capacity_from_quantile
 from backend.warmlambda.core.config import SimConfig
 from backend.warmlambda.core.metrics import compute_metrics
 from backend.warmlambda.core.policies.no_warming import NoWarming
 from backend.warmlambda.core.simulator import simulate
 from backend.warmlambda.core.traffic import Request
+
+
+def test_quantile_capacity_matches_known_poisson_quantiles() -> None:
+    for demand_mean, epsilon, expected_capacity in (
+        (0.5, 0.05, 2),
+        (2.0, 0.10, 4),
+        (2.0, 0.05, 5),
+        (10.0, 0.05, 15),
+    ):
+        capacity = capacity_from_quantile(
+            rate=demand_mean,
+            mean_exec_s=1.0,
+            max_instances=100,
+            epsilon=epsilon,
+        )
+
+        assert capacity == expected_capacity
+        assert poisson.sf(capacity, demand_mean) <= epsilon
+        assert poisson.sf(capacity - 1, demand_mean) > epsilon
 
 
 def test_hand_computed_capacity_plan_and_invariants() -> None:
@@ -42,6 +63,31 @@ def test_hand_computed_capacity_plan_and_invariants() -> None:
     assert result.intervals[1].avg_latency_s == 1.0
     assert sum(item.cold_starts for item in result.intervals) == metrics["cold_start_count"]
     assert sum(item.observed_requests for item in result.intervals) == metrics["n_requests"]
+    assert math.isclose(
+        sum(item.interval_cost for item in result.intervals),
+        metrics["total_cost"],
+        abs_tol=1e-6,
+    )
+
+
+def test_request_at_duration_boundary_is_in_last_interval() -> None:
+    """The horizon endpoint is attributed to the final interval, not lost."""
+    cfg = SimConfig(
+        duration_s=40.0,
+        decision_interval_s=20.0,
+        init_time_s=1.0,
+        idle_timeout_s=60.0,
+    )
+    result = simulate(
+        [Request(0, 39.999, 1.0), Request(1, 40.0, 1.0)],
+        NoWarming(),
+        cfg,
+    )
+    metrics = compute_metrics(result, cfg)
+
+    assert sum(item.observed_requests for item in result.intervals) == metrics["n_requests"]
+    assert sum(item.cold_starts for item in result.intervals) == metrics["cold_start_count"]
+    assert result.intervals[-1].observed_requests == 2
     assert math.isclose(
         sum(item.interval_cost for item in result.intervals),
         metrics["total_cost"],

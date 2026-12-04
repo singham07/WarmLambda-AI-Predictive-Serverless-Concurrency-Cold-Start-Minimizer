@@ -36,7 +36,7 @@ def main() -> None:
         trace = generate_trace(scenario, cfg, seed=0)
         print(f"\n=== {scenario} (duration_s=3600, seed=0) ===")
         for policy_name in POLICIES:
-            policy, _ = instantiate_policy(policy_name, trace, cfg)
+            policy, _ = instantiate_policy(policy_name, trace, cfg, model="ewma")
             result = simulate(trace, policy, cfg)
             metrics = compute_metrics(result, cfg)
             print(f"\n{policy_name}")
@@ -57,7 +57,7 @@ def main() -> None:
         baseline_targets = [interval.target for interval in baseline.intervals]
         conclusion = []
         for policy_name in POLICIES[1:]:
-            policy, _ = instantiate_policy(policy_name, trace, cfg)
+            policy, _ = instantiate_policy(policy_name, trace, cfg, model="ewma")
             result = simulate(trace, policy, cfg)
             exceeds = any(
                 interval.target > baseline_targets[index]

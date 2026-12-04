@@ -21,7 +21,7 @@ from backend.warmlambda.core.policies.reactive import Reactive
 from backend.warmlambda.core.policies.scheduled import Scheduled
 from backend.warmlambda.core.policies.target_tracking import TargetTracking
 from backend.warmlambda.core.simulator import simulate
-from backend.warmlambda.core.traffic import Request, generate_trace
+from backend.warmlambda.core.traffic import SCENARIOS, Request, generate_trace
 
 
 # ---------------------------------------------------------------------------
@@ -311,19 +311,17 @@ class TestOracle:
         oracle = Oracle(trace, cfg)
         assert oracle.decide(_hist(), _state(now=3.0)) == 0
 
-    def test_oracle_has_no_more_cold_starts_than_causal_policies(self) -> None:
+    @pytest.mark.parametrize("scenario", list(SCENARIOS))
+    def test_oracle_has_no_more_cold_starts_than_causal_policies(
+        self, scenario: str
+    ) -> None:
         cfg = _cfg(
-            duration_s=20.0,
-            decision_interval_s=5.0,
+            duration_s=600.0,
+            decision_interval_s=20.0,
             init_time_s=1.0,
-            idle_timeout_s=30.0,
+            idle_timeout_s=10.0,
         )
-        trace = [
-            Request(0, 0.5, 2.0),
-            Request(1, 0.7, 1.0),
-            Request(2, 7.0, 2.0),
-            Request(3, 7.3, 1.0),
-        ]
+        trace = generate_trace(scenario, cfg, seed=3)
         oracle_result = simulate(trace, Oracle(trace, cfg), cfg)
         oracle_cold_starts = sum(
             request.cold and not request.dropped for request in oracle_result.requests
@@ -333,6 +331,9 @@ class TestOracle:
             "no_warming",
             "fixed",
             "reactive",
+            "target_tracking",
+            "scheduled",
+            "hybrid_histogram",
             "wl_forecast_only",
             "wl_correction_only",
             "wl_full",
@@ -345,7 +346,7 @@ class TestOracle:
                 policy_name,
                 trace,
                 cfg,
-                fixed_n=2,
+                fixed_n=5,
                 model="ewma",
             )
             result = simulate(trace, policy, cfg)

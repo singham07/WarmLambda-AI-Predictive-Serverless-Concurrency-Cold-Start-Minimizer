@@ -29,7 +29,7 @@ flowchart LR
 1. **Traffic Generator**: Produces realistic synthetic arrival traces via Non-Homogeneous Poisson Processes (NHPP) using the Lewis-Shedler thinning algorithm.
 2. **Simulator Engine**: A discrete-event execution queue that models container concurrency, instance state transitions, cold-start initialization delays, and request timeout drops.
 3. **Policy Subsystem**: Implements online warm-capacity algorithms:
-   - **Forecaster**: Predicts next-window arrival rates using causal statistical or trained estimators.
+   - **Forecaster**: Predicts next-window arrival rates using causal statistical or trained estimators. ML code and model artifacts are grouped in `models/`.
    - **Capacity**: Sizes capacity to a configurable Poisson demand quantile; Little's Law remains available as a baseline.
    - **Correction**: Reactively boosts capacity based on instantaneous queue length and busy instances.
    - **Budget**: Enforces maximum warm instance ceilings.
@@ -127,122 +127,133 @@ same-origin requests are used automatically.
 
 ## Running Experiments
 
-Run the automated simulation benchmark scripts directly from the repository root:
+Run experiment commands from the repository root.
 
-1. **Preview Traffic Scenarios**:
-   Generates a 4-panel visual preview of all synthetic workloads:
+### Reproduce the full suite
+
+With all 14 Azure Functions Trace 2019 invocation and duration CSV pairs
+installed under `data/azure/`, regenerate the documented result tables and
+figures in a deterministic order:
+
+```bash
+python -m experiments.run_all
+```
+
+The runner selects the function manifest, runs the synthetic benchmarks,
+trains/evaluates the real-trace forecasters, and generates benchmark-v2
+comparisons and Pareto figures. It overwrites outputs owned by these
+experiments without deleting unrelated files. Benchmark-v2 runs independent
+seeds in up to four worker processes by default; override this with
+`--workers N` when running it directly. Completed seeds are checkpointed to
+`results/benchmark_v2.partial.csv` until the complete CSV and reports are
+written. To reproduce only synthetic outputs when Azure files are unavailable:
+
+```bash
+python -m experiments.run_all --synthetic-only
+```
+
+Synthetic-only mode explicitly skips Azure selection, training, evaluation,
+and real-trace benchmark workloads; any previously generated real-trace files
+are left untouched. The full command stops before running if the local
+invocation files are missing.
+
+### Individual experiments
+
+1. **Preview traffic** (`results/traffic_preview.png`):
    ```bash
    python -m experiments.preview_traffic
    ```
-   Output: `results/traffic_preview.png`.
 
-2. **Train real-trace machine-learning forecasters**:
-   Install the Azure Functions Trace 2019 daily CSVs under `data/azure/`
-   first. If you have the supplied combined Feather archive, convert it with:
+2. **Convert the supplied Feather archive** (optional; local dataset files
+   are ignored by Git):
    ```bash
    python -m experiments.convert_azure_feather "C:\Users\username\Downloads\archive.zip"
    ```
-   The converter writes the 14 invocation and duration CSV pairs expected by
-   the simulator; local dataset files are ignored by Git.
-   The command writes q50/q90/q95 models plus lag-only,
-   rolling-statistics, and calendar-feature ablations. It streams features in
-   chunks to temporary disk-backed arrays and records the selected-data hash,
-   metrics, split IDs, and library versions:
+
+3. **Select the reproducible Azure workload strata**
+   (`models/training/selected_functions.json`):
+   ```bash
+   python -m experiments.select_functions
+   ```
+
+4. **Train real-trace forecasters**: writes q50/q90/q95 models, ablations,
+   data hash, split IDs, metrics, and versions under `models/artifacts/real_trace/`;
+   features are streamed in chunks to temporary disk-backed arrays:
    ```bash
    python -m experiments.train_forecasters
    ```
-   Models and metadata are written to `models/real_trace/`.
 
-3. **Evaluate Real-Trace Forecasters**:
-   Compares causal statistical baselines and trained quantile gradient-
-   boosting models using day-based and function-grouped Azure trace splits:
+5. **Evaluate real-trace forecasters** on days 9-11 validation and days 12-14
+   test, with function-grouped splits:
    ```bash
    python -m experiments.eval_forecasters
    ```
-   The split is days 1-8 train, 9-11 validation, and 12-14 test; function IDs
-   are held out across groups. Output includes
-   `results/forecast_eval_real.csv` and
-   `results/forecast_feature_importance_real.csv`.
+   Outputs are grouped under `models/results/`.
 
-4. **Run Baseline Policies**:
-   Evaluates No-Warming, Fixed-Warming ($n \in \{1, 2, 5, 10, 20\}$), Reactive, and Oracle policies:
+6. **Run baseline policies** (`results/baselines.csv`):
    ```bash
    python -m experiments.run_baselines
    ```
-   Output: `results/baselines.csv`.
 
-5. **Diagnose policy separation**:
+7. **Diagnose policy separation** (prints interval targets and instance
+   creation evidence):
    ```bash
    python -m experiments.diagnose
    ```
-   Prints the first 20 policy targets, ready/busy snapshots, instance
-   creation sources, and cold starts for moderate and high-load traces.
 
-6. **Run the policy ablation**:
+8. **Run policy ablations** (prints aggregate cold-start, p95-latency, and
+   cost results):
    ```bash
    python -m experiments.run_ablation
    ```
-   Prints mean cold-start rate, p95 latency, and total cost for moderate,
-   high-load, extreme, and periodic scenarios.
 
-7. **Run WarmLambda Forecast Policies**:
-   Evaluates WarmLambda across headroom levels (0.2, 0.5, 1.0) and combines with baseline results:
+9. **Run the WarmLambda headroom sweep**
+   (`results/forecast_policy.csv` and combined `results/final_metrics.csv`):
    ```bash
    python -m experiments.run_forecast_policy
    ```
-   Output: `results/forecast_policy.csv` and updated `results/final_metrics.csv`.
 
-8. **Run the scale-to-zero realistic experiment**:
-   ```bash
-   python -m experiments.run_realistic
-   ```
-   This evaluates scheduled bursts and a compressed daily cycle with a
-   10-second idle timeout. It writes `results/realistic.csv`,
-   `results/realistic_summary.md`, `results/pareto.csv`, and figures under
-   `results/figures/`.
+10. **Run scale-to-zero realistic scenarios** (`results/realistic.csv`,
+    `results/realistic_summary.md`, `results/pareto.csv`, and figures under
+    `results/figures/`):
+    ```bash
+    python -m experiments.run_realistic
+    ```
 
-9. **Run the v2 benchmark and sensitivity sweep**:
-   ```bash
-   python -m experiments.run_benchmark_v2
-   ```
-   Requires the Azure Functions Trace 2019 files under `data/azure/`; use
-   `--synthetic-only` to run without them. Writes `results/benchmark_v2.csv`
-   and `results/benchmark_v2_outcomes.png`, plus
-   `results/summary_v2.md` and cost-versus-cold-start/p99 Pareto figures with
-   95% cluster-bootstrap intervals. The summary reports paired gap-closed
-   metrics, candidate-to-baseline cost ratios, and cold starts avoided per
-   extra instance-second. Defaults use five seeds and five selected functions
-   per real-trace stratum; `--seeds` and `--real-functions-per-stratum`
-   control those samples, and `--bootstrap-resamples` must be at least 10,000.
-   The outcome figure shows descriptive point estimates, not significance
-   tests; significance-qualified verdicts are in `summary_v2.md`. The optional
-   `--cost-mode aws-like-assumed` uses an explicitly assumed idle-to-busy
-   cost ratio and does not report real provider prices.
+11. **Run benchmark v2** (all synthetic scenarios and selected real-trace
+    groups; use `--synthetic-only` without Azure files):
+    ```bash
+    python -m experiments.run_benchmark_v2
+    ```
+    It writes the sensitivity CSV and outcome figure, `results/summary_v2.md`,
+    and cost-versus-cold-start/p99 Pareto figures with paired 95% cluster
+    bootstrap intervals. The summary compares every unordered policy pair at
+    the reference settings and reports gap-closed metrics, baseline-relative
+    cost, and cold starts avoided per extra instance-second. Defaults use five
+    seeds, five functions per real-trace stratum, and up to four parallel
+    workers. `--bootstrap-resamples` must be at least 10,000. Outcome-figure
+    counts are descriptive, while significance-qualified verdicts are in the
+    summary. Optional
+    `--cost-mode aws-like-assumed` is explicitly assumed and never reports
+    provider prices.
 
-   The API also exposes `POST /api/real-trace/run` for running selected
-   policies against a local Azure function ID and day/minute slice; the
-   request is limited to 1,440 trace minutes and requires the dataset under
-   `data/azure/`. Its JSON body includes `function_id` as the three
-   `(HashOwner, HashApp, HashFunction)` strings, `start_day`, `end_day`,
-   `start_minute`, and `end_minute`; it returns all requested policies on the
-   same seeded trace. `GET /api/benchmark/summary` returns paired cold-start and
-   p99 gap-closed estimates with 95% bootstrap confidence intervals from the
-   generated benchmark CSV. The dashboard's **Trust** tab shows those
-   intervals, the selected policy's active forecaster, forecast/q90
-   calibration, and the complete assumption set for each policy run. API
-   responses and the dashboard label results as **SIMULATED**; q90 coverage
-   uses a Poisson count-quantile assumption derived from the forecast output
-   (exploratory for `hgb_q90`, not a calibrated guarantee).
+For generated policy and forecaster findings, including losses, see
+[docs/RESULTS.md](docs/RESULTS.md). The API also exposes
+`POST /api/real-trace/run` and `GET /api/benchmark/summary`; the dashboard
+Trust panel displays paired confidence intervals, active forecaster, q90
+coverage, and per-run assumptions. All outputs are labeled **SIMULATED**.
 
 ---
 
 ## Running Tests
 
-Run the complete test suite with `pytest`:
+Run the complete test suite with:
 
 ```bash
-pytest
+python -m pytest
 ```
+
+The verified test count is recorded in [docs/VALIDATION.md](docs/VALIDATION.md).
 
 The test suite validates:
 - Hand-computed latency calculations for cold starts and warm instance reuse.
@@ -259,54 +270,50 @@ The test suite validates:
 
 ```
 warmlambda/
-├── backend/                   # Python backend
+├── backend/                   # FastAPI service and simulation runtime
 │   ├── api/                   # FastAPI web backend
 │   │   ├── main.py            # REST endpoints, CORS, exception handlers
 │   │   ├── schemas.py         # Pydantic request and response schemas
 │   │   └── services.py        # Simulation runner, downsampling, summary aggregation
 │   └── warmlambda/            # Core simulation and forecasting package
 │       └── core/              # Simulation, policies, metrics, and forecasters
-├── models/                    # Trained model artifacts and metadata
+├── frontend/                  # React dashboard application
+│   ├── public/                # Static assets and favicon
+│   ├── src/                   # Pages, shared UI, and API helpers
+│   └── scripts/               # Frontend checks and developer scripts
+├── models/                    # All ML source, workflows, and generated files
+│   ├── forecasting/           # ML feature construction and runtime forecasters
+│   ├── training/              # Data preparation, training, evaluation, and manifest
+│   ├── artifacts/             # Serialized estimators and model metadata
+│   ├── data/cache/            # Cached feature datasets
+│   └── results/               # Forecaster evaluation tables
 ├── docs/                      # Technical documentation
 │   ├── ASSUMPTIONS.md         # Simulation parameters, defaults, and scenario mappings
 │   ├── LIMITATIONS.md         # Differences from real AWS Lambda and explicit non-claims
-│   └── VALIDATION.md          # Test suite proofs, hand-computed cases, and correctness
-├── experiments/               # Runnable benchmark and evaluation scripts
-│   ├── eval_forecasters.py    # Time-series forecaster evaluation
+│   ├── VALIDATION.md          # Test suite proofs, hand-computed cases, and correctness
+│   ├── ML_MODEL.md            # Real-trace forecasting evaluation and verdict
+│   └── RESULTS.md             # Generated benchmark findings and known failures
+├── experiments/               # Simulator benchmarks and compatibility launch commands
+│   ├── run_all.py             # Deterministic end-to-end results reproduction
 │   ├── preview_traffic.py     # Traffic scenario generation and plotting
-│   ├── train_forecasters.py   # Train HGB and optional GRU models
 │   ├── run_baselines.py       # Baseline policy benchmarking
 │   ├── run_forecast_policy.py # WarmLambda policy parameter sweep
-│   └── run_realistic.py       # Scale-to-zero policy comparison
-├── frontend/                  # React dashboard application
-│   ├── public/                # Static assets and favicon.svg
-│   ├── scripts/               # Constraint checker (check.mjs)
-│   ├── src/
-│   │   ├── pages/             # Dashboard, ExperimentSummary, Privacy, Terms, NotFound
-│   │   ├── App.jsx            # Layout, routing, navigation, and disclaimer banner
-│   │   ├── config.js          # Client configuration
-│   │   └── index.css          # Design system stylesheet
-│   ├── index.html             # Application entrypoint
-│   └── package.json           # Frontend dependencies and scripts
-├── results/                   # Simulation outputs and figures (CSV and PNG)
+│   ├── run_realistic.py       # Scale-to-zero policy comparison
+│   └── train_forecasters.py   # Backward-compatible model training command
+├── data/                      # Local input datasets, such as data/azure/
+├── results/                   # Simulator benchmark outputs and figures
 │   ├── figures/               # Presentation and report figures
 │   ├── baselines.csv          # Baseline benchmark records
-│   ├── final_metrics.csv      # Unified 220-row experimental benchmark dataset
-│   ├── forecast_eval.csv      # Forecaster MAE and sMAPE evaluation
+│   ├── benchmark_v2.csv       # Sensitivity runs and policy metrics (generated)
 │   ├── forecast_policy.csv    # WarmLambda headroom sweep records
 │   └── traffic_preview.png    # 4-panel workload arrival visualization
-├── tests/                     # Unit and integration test suite (157 tests)
-│   ├── test_api.py            # API routes, payload validation, status codes
-│   ├── test_config.py         # SimConfig domain constraints and validation
-│   ├── test_forecaster.py     # EWMA and seasonal prediction correctness
-│   ├── test_metrics.py        # Cost calculations and percentile calculations
-│   ├── test_no_future_leak.py # Formal proof of causal temporal isolation
-│   ├── test_policies.py       # Fixed, reactive, and oracle policy logic
-│   ├── test_simulator.py      # Discrete-event engine and queue state transitions
-│   └── test_traffic.py        # NHPP thinning algorithm and reproducibility
+├── tests/                     # Unit and integration test suite
 ├── LAUNCH.md                  # Pre-launch verification checklist
 ├── pytest.ini                 # Pytest configuration
 ├── requirements.txt           # Python dependency specifications
 └── README.md                  # Project overview and instructions
 ```
-Thanks for reviewing my Project !!!!!!
+
+ML workflow commands remain available through `python -m experiments.train_forecasters`,
+`python -m experiments.eval_forecasters`, and `python -m experiments.select_functions`.
+Their implementations and generated model files live under `models/`.

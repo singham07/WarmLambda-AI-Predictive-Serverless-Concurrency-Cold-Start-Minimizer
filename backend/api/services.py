@@ -430,16 +430,19 @@ def _execute_policy(
     trace_assumptions: str,
     trace_metadata: dict[str, Any],
 ) -> dict[str, Any]:
-    policy, forecast_tracker = instantiate_policy(
-        policy_name=policy_name,
-        trace=trace,
-        cfg=cfg,
-        fixed_n=fixed_n,
-        headroom=headroom,
-        warm_budget=warm_budget,
-        model=model,
-        epsilon=epsilon,
-    )
+    try:
+        policy, forecast_tracker = instantiate_policy(
+            policy_name=policy_name,
+            trace=trace,
+            cfg=cfg,
+            fixed_n=fixed_n,
+            headroom=headroom,
+            warm_budget=warm_budget,
+            model=model,
+            epsilon=epsilon,
+        )
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
     result = simulate(trace, policy, cfg)
     raw_metrics = compute_metrics(result, cfg)
     metrics = sanitize_metrics(raw_metrics)

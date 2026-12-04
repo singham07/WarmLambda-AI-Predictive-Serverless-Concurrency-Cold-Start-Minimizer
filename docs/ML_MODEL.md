@@ -4,7 +4,7 @@
 
 The real-trace experiments use the 14 daily invocation CSVs from Azure
 Functions Trace 2019. By default they evaluate the twenty function IDs in
-[`experiments/selected_functions.json`](../experiments/selected_functions.json),
+[`models/training/selected_functions.json`](../models/training/selected_functions.json),
 five from each committed workload stratum. Invocation counts are already
 minute-binned, so the forecast window is one minute (`W = 60 seconds`).
 Functions absent from a daily file are treated as having zero invocations for
@@ -84,22 +84,24 @@ of all feature rows. The estimator still needs working memory while fitting.
 `--chunk-rows` controls feature-generation chunk size.
 
 Trained estimators and `metadata.json` are written under
-`models/real_trace/`. Metadata records the selected function groups, day
+`models/artifacts/real_trace/`. Metadata records the selected function groups, day
 boundaries, canonical selected-data SHA-256, feature/model configuration,
-validation metrics, training time, and library versions. Evaluation rejects
-stale models if the selected data hash or function manifest differs.
+validation metrics, and library versions. Wall-clock training time is not
+stored so that metadata can be reproduced from the same data and environment.
+Evaluation rejects stale models if the selected data hash or function manifest
+differs.
 
 Outputs:
 
-- `results/forecast_validation_real.csv`
-- `results/forecast_feature_importance_real.csv`
-- `results/forecast_eval_real.csv` (validation and final-test rows)
+- `models/results/forecast_validation_real.csv`
+- `models/results/forecast_feature_importance_real.csv`
+- `models/results/forecast_eval_real.csv` (validation and final-test rows)
 
 Evaluation rows include both an `overall` scope and a `stratum` scope, so
 forecast errors can be compared for the workload classes in the committed
 selection manifest rather than relying only on a pooled score.
 
-The pre-existing `results/forecast_eval.csv` is from the earlier synthetic
+The pre-existing `models/results/forecast_eval.csv` is from the earlier synthetic
 seed-based experiment. It is not evidence for a real-trace verdict and is not
 overwritten by these commands.
 
@@ -117,6 +119,6 @@ function each and should not be read as population-level evidence.
 The pooled burst MAE is 35.328757 for HGB versus 1.701886 for EWMA, and pooled
 MAE/noise-floor is 130.297 versus 4.860. HGB q90 coverage is 0.966 (flagged
 miscalibrated, over-covering), compared with EWMA's 0.899. The full values and
-per-stratum rows are in [`results/forecast_eval_real.csv`](../results/forecast_eval_real.csv);
+per-stratum rows are in [`models/results/forecast_eval_real.csv`](../models/results/forecast_eval_real.csv);
 these results show a narrow diurnal win but do not support an overall ML
 advantage on this small, stratified test sample.

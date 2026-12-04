@@ -73,7 +73,7 @@ day starting 86,400 simulated seconds after the previous day.
 
 To select and record a reproducible sample of five functions from each
 workload stratum, run `python -m experiments.select_functions`. Its committed
-manifest, [`experiments/selected_functions.json`](../experiments/selected_functions.json),
+manifest, [`models/training/selected_functions.json`](../models/training/selected_functions.json),
 records the selected hashed IDs and metrics. The criteria are low minute-count
 coefficient of variation for steady functions, high lag-one-day autocorrelation
 of hourly totals for diurnal functions, high variation or low mean rate for
@@ -108,19 +108,27 @@ seconds at weight 1. This is a relative model only and never represents
 provider prices or dollars.
 
 The runner also writes `results/summary_v2.md` and two Pareto figures. The
-headline gap-closed metric is
+summary includes paired confidence intervals for every unordered policy pair
+at the reference configuration, including each synthetic scenario and Azure
+workload group. Gap closed is normalized against no-warming and the oracle
+for every policy; a zero denominator is reported as undefined rather than
+replaced with a number. `python -m experiments.run_all` runs the documented
+experiment pipeline in a fixed order with fixed seeds. It requires the local
+Azure dataset by default; `--synthetic-only` explicitly omits trace selection,
+forecaster training/evaluation, and real-trace benchmark workloads.
+
+The headline gap-closed metric is
 `(no_warming - policy) / (no_warming - oracle)` and is computed per paired
 workload/seed for both cold-start counts and p99 latency. An equal no-warming
 and oracle value makes the denominator zero; that observation is marked
 undefined and omitted from that metric's confidence interval. The summary
-compares each WarmLambda candidate with each registered baseline, reports the
-candidate/baseline cost ratio (including Fixed-5), and reports cold starts
-avoided per extra total instance-second relative to no-warming. Its 95%
-intervals use at least 10,000 paired cluster-bootstrap resamples: synthetic
-runs are clustered by seed and real traces by function ID. Wins and losses are
-claimed only when the interval for the candidate-minus-baseline gap-closed
-difference excludes zero; otherwise the wording is “no significant
-difference.” The Pareto figures show mean cost against cold-start rate and
+includes every unordered policy pair, reports the pairwise cost ratio, and
+reports cold starts avoided per extra total instance-second relative to
+no-warming. Its 95% intervals use at least 10,000 paired cluster-bootstrap
+resamples: synthetic runs are clustered by seed and real traces by function
+ID. Wins and losses are claimed only when the interval for the
+policy-minus-comparator gap-closed difference excludes zero; otherwise the
+wording is “no significant difference.” The Pareto figures show mean cost against cold-start rate and
 p99 latency at the reference warm-cost weight, with cluster-bootstrap 95%
 error bars. These intervals describe variation among the sampled seeds or
 functions, not uncertainty in the simulator's assumptions.

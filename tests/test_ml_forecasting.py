@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+from pathlib import Path
 
 from backend.warmlambda.core.config import SimConfig
 import pytest
@@ -12,6 +13,7 @@ from backend.warmlambda.core.forecaster_registry import get_forecaster
 from backend.warmlambda.core.ml_dataset import counts_to_features
 from backend.warmlambda.core.ml_forecaster import HGBForecaster, RidgeForecaster
 from backend.warmlambda.core.policies.warmlambda import WarmLambdaPolicy
+from models.forecasting.ml_dataset import _cache_path
 
 
 def test_features_ignore_future_counts() -> None:
@@ -26,6 +28,17 @@ def test_ml_feature_shape_and_float32() -> None:
     row = counts_to_features(np.asarray([1, 2, 3], dtype=np.float32), 3, 60)
     assert row.shape == (80,)
     assert row.dtype == np.float32
+
+
+def test_ml_dataset_cache_is_inside_models_directory() -> None:
+    cache_path = _cache_path([0], ["moderate"], SimConfig(), 10.0, 60, True)
+
+    assert cache_path.parent == (
+        Path(__file__).resolve().parents[1]
+        / "models"
+        / "data"
+        / "cache"
+    )
 
 
 def test_registry_statistical_models_are_non_negative() -> None:

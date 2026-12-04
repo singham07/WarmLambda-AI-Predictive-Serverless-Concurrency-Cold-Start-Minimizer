@@ -13,7 +13,9 @@ import argparse
 import csv
 import json
 import math
+import os
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -49,7 +51,7 @@ DEFAULT_FIGURE = RESULTS_DIR / "benchmark_v2_outcomes.png"
 DEFAULT_SUMMARY = RESULTS_DIR / "summary_v2.md"
 DEFAULT_PARETO_COLD_FIGURE = RESULTS_DIR / "benchmark_v2_pareto_cold_starts.png"
 DEFAULT_PARETO_P99_FIGURE = RESULTS_DIR / "benchmark_v2_pareto_p99.png"
-DEFAULT_MANIFEST = ROOT / "experiments" / "selected_functions.json"
+DEFAULT_MANIFEST = ROOT / "models" / "training" / "selected_functions.json"
 
 INIT_TIMES = (0.3, 1.0, 3.0, 5.0)
 IDLE_TIMEOUTS = (5.0, 10.0, 30.0)
@@ -441,6 +443,16 @@ def run_case(
         )
         records[policy_name] = {**common, "policy": policy_name, **metrics}
 
+    oracle_cold_starts = int(records["oracle"]["cold_start_count"])
+    for policy_name, record in records.items():
+        if int(record["cold_start_count"]) < oracle_cold_starts:
+            raise RuntimeError(
+                "Oracle cold-start bound violated for "
+                f"scenario={workload.scenario!r}, workload={workload.workload_id!r}, "
+                f"case={case.case_id!r}, seed={seed}, policy={policy_name!r}: "
+                f"oracle={oracle_cold_starts}, policy={record['cold_start_count']}"
+            )
+
     baseline_records = [records[name] for name in BASELINES]
     no_warming = records["no_warming"]
     oracle = records["oracle"]
@@ -656,8 +668,24 @@ def run_benchmark(
         for case in cases:
             rows.extend(run_case(workload, case, seed, cost_mode, slo_s))
             completed += 1
-            print(f"[benchmark_v2] {completed}/{total}: {workload.workload_id} {case.case_id}")
+            print(
+                f"[benchmark_v2] {completed}/{total}: "
+                f"{workload.workload_id} {case.case_id}",
+                flush=True,
+            )
     return rows
+
+
+def _run_seed_benchmark(
+    seed: int,
+    real_specs: list[RealWorkloadSpec],
+    cases: list[SweepCase],
+    cost_mode: str,
+    slo_s: float,
+) -> list[dict[str, Any]]:
+    workloads = load_synthetic_workloads(seed)
+    workloads.extend(generate_real_workloads(real_specs, seed))
+    return run_benchmark(workloads, cases, seed, cost_mode, slo_s)
 
 
 def main() -> int:
@@ -667,6 +695,12 @@ def main() -> int:
     parser.add_argument("--synthetic-only", action="store_true")
     parser.add_argument("--real-functions-per-stratum", type=int, default=5)
     parser.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2, 3, 4])
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=min(4, os.cpu_count() or 1),
+        help="Parallel seed workers; completed seeds are checkpointed to a partial CSV.",
+    )
     parser.add_argument(
         "--cost-mode",
         choices=("dimensionless", "aws-like-assumed"),
@@ -701,6 +735,8 @@ def main() -> int:
         )
     if len(set(args.seeds)) != len(args.seeds):
         parser.error("--seeds must not contain duplicates")
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
 
     real_specs: list[RealWorkloadSpec] = []
     if not args.synthetic_only:
@@ -721,11 +757,33 @@ def main() -> int:
 
     cases = build_sweep_cases()
     rows: list[dict[str, Any]] = []
-    for seed in args.seeds:
-        workloads = load_synthetic_workloads(seed)
-        workloads.extend(generate_real_workloads(real_specs, seed))
-        rows.extend(run_benchmark(workloads, cases, seed, args.cost_mode, args.slo_s))
+    partial_path = args.output.with_name(
+        f"{args.output.stem}.partial{args.output.suffix}"
+    )
+    worker_count = min(args.workers, len(args.seeds))
+    with ProcessPoolExecutor(max_workers=worker_count) as executor:
+        futures = {
+            seed: executor.submit(
+                _run_seed_benchmark,
+                seed,
+                real_specs,
+                cases,
+                args.cost_mode,
+                args.slo_s,
+            )
+            for seed in args.seeds
+        }
+        for index, seed in enumerate(args.seeds):
+            seed_rows = futures[seed].result()
+            rows.extend(seed_rows)
+            write_csv(rows, partial_path)
+            print(
+                f"[benchmark_v2] completed seed {seed} "
+                f"({index + 1}/{len(args.seeds)}); checkpoint: {partial_path}",
+                flush=True,
+            )
     write_csv(rows, args.output)
+    partial_path.unlink(missing_ok=True)
     write_outcome_figure(rows, args.figure)
     from experiments.summarize_benchmark_v2 import generate_benchmark_v2_reports
 

@@ -14,6 +14,7 @@ import pytest
 
 from backend.api.main import app
 from backend.api.schemas import DISCLAIMER, VALID_SCENARIOS
+from backend.warmlambda.core import forecaster_registry
 from backend.warmlambda.core.real_traces import DEFAULT_DATA_DIR
 from backend.warmlambda.core.traffic import Request
 from backend.api.services import get_benchmark_summary
@@ -123,6 +124,7 @@ def test_run_per_policy(policy: str) -> None:
         "wl_quantile_full",
     }:
         assert data["config"]["active_forecaster"] == "hgb_q90"
+        assert data["assumption_set"]["active_forecaster"] == "hgb_q90"
         assert data["summary"]["forecast_q90_windows"] > 0
         assert 0.0 <= data["summary"]["forecast_q90_coverage"] <= 1.0
         assert any(
@@ -221,6 +223,40 @@ def test_api_accepts_configurable_decision_interval_and_epsilon() -> None:
     config = response.json()["config"]
     assert config["decision_interval_s"] == 5.0
     assert config["lead_time_s"] == 6.0
+
+
+def test_api_schema_rejects_unknown_forecaster() -> None:
+    response = client.post(
+        "/run",
+        json={
+            "scenario": "moderate",
+            "policy": "wl_full",
+            "model": "not_registered",
+        },
+    )
+
+    assert response.status_code == 422
+    assert "Unknown forecaster" in response.json()["detail"][0]["msg"]
+
+
+def test_missing_forecaster_artifact_returns_explicit_service_error(
+    tmp_path, monkeypatch
+) -> None:
+    forecaster_registry.get_forecaster.cache_clear()
+    monkeypatch.setattr(forecaster_registry, "MODEL_DIR", tmp_path)
+    response = client.post(
+        "/run",
+        json={
+            "scenario": "moderate",
+            "policy": "wl_full",
+            "model": "hgb_q90",
+            "duration_s": 600.0,
+        },
+    )
+    forecaster_registry.get_forecaster.cache_clear()
+
+    assert response.status_code == 503
+    assert "Run `python -m experiments.train_forecasters` first" in response.json()["detail"]
 
 
 def test_compare_identical_traffic_totals() -> None:

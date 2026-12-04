@@ -12,7 +12,7 @@ They are not real AWS measurements, billing invoices, or production guarantees.
 
 - Python 3.10 or newer
 - Dependencies from the repository-root `requirements.txt`
-- Trained model artifacts in the repository-root `models/` directory when
+- Trained model artifacts in `models/artifacts/` when
   using `hgb`, `hgb_q90`, or `gru` forecasters
 
 The repository includes the trained model artifacts. The API defaults to
@@ -118,9 +118,10 @@ future trace information and is an idealized upper bound, not an implementable
 production policy.
 
 Supported forecasters are `hgb`, `hgb_q90`, `ewma`, `ewma_trend`, `seasonal`,
-`persistence`, and `gru`. The HGB and GRU options load their artifacts from the
-repository-root `models/` directory. Train or regenerate those artifacts from
-the repository root with:
+`persistence`, and `gru`. The HGB and GRU options load their artifacts from
+`models/artifacts/`. ML source, training workflows, cached datasets, and
+forecast-evaluation outputs are grouped under `models/`. Train or regenerate
+the real-trace artifacts from the repository root with:
 
 ```bash
 python -m experiments.train_forecasters
@@ -162,12 +163,18 @@ backend/
         ├── policies/       # No-warming, fixed, reactive, oracle, and WarmLambda
         ├── capacity.py     # Capacity sizing helpers
         ├── config.py       # Validated immutable simulation configuration
-        ├── forecaster.py   # Statistical forecasters
+        ├── forecaster.py   # Statistical forecasters and shared interface
         ├── forecaster_registry.py
         ├── metrics.py      # Simulation metric calculations
-        ├── ml_forecaster.py
         ├── simulator.py    # Discrete-event execution engine
         └── traffic.py      # Scenario rates and reproducible trace generation
+
+models/
+├── forecasting/            # ML feature construction and runtime forecasters
+├── training/                # Dataset preparation, training, and evaluation
+├── artifacts/               # Serialized models and metadata
+├── data/cache/              # Generated feature datasets
+└── results/                 # ML-specific evaluation outputs
 ```
 
 Run tests from the repository root with:
