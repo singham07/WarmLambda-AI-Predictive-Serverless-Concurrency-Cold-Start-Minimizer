@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 import csv
+import json
 import math
 from pathlib import Path
 
+from backend.warmlambda.core.real_traces import (
+    FUNCTION_ID_FIELDS,
+    MINUTE_COLUMNS,
+    generate_trace as generate_real_trace,
+)
 from backend.warmlambda.core.traffic import Request
 from experiments.run_benchmark_v2 import (
     BenchmarkWorkload,
@@ -19,10 +25,13 @@ from experiments.run_benchmark_v2 import (
     _cost_for_mode,
     _outcome,
     build_sweep_cases,
+    generate_real_workloads,
+    load_real_workload_specs,
     run_case,
     write_csv,
     write_outcome_figure,
 )
+from experiments.summarize_benchmark_v2 import generate_benchmark_v2_reports
 
 
 def test_sweep_covers_requested_values() -> None:
@@ -53,6 +62,70 @@ def test_outcome_tolerance_and_direction() -> None:
     assert _outcome(0.5, 1.0, "lower") == "win"
     assert _outcome(0.5, 1.0, "higher") == "loss"
     assert _outcome(float("nan"), 1.0, "lower") == "unavailable"
+
+
+def test_real_workload_specs_are_cached_and_seeded_like_loader(tmp_path: Path) -> None:
+    function_ids = [
+        ("owner-a", "app-a", "steady"),
+        ("owner-b", "app-b", "diurnal"),
+        ("owner-c", "app-c", "sparse"),
+        ("owner-d", "app-d", "volume"),
+    ]
+    strata = ("steady", "diurnal", "bursty_sparse", "high_volume")
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(
+        json.dumps({
+            "selected": {
+                stratum: [
+                    dict(zip(FUNCTION_ID_FIELDS, function_id))
+                ]
+                for stratum, function_id in zip(strata, function_ids)
+            }
+        }),
+        encoding="utf-8",
+    )
+    for day in range(1, 15):
+        invocation_path = (
+            tmp_path / f"invocations_per_function_md.anon.d{day:02d}.csv"
+        )
+        with invocation_path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow([*FUNCTION_ID_FIELDS, "Trigger", *MINUTE_COLUMNS])
+            for index, function_id in enumerate(function_ids):
+                counts = [0] * len(MINUTE_COLUMNS)
+                if day == 1:
+                    counts[4] = index + 1
+                writer.writerow([*function_id, "http", *counts])
+
+        duration_path = (
+            tmp_path
+            / f"function_durations_percentiles.anon.d{day:02d}.csv"
+        )
+        with duration_path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow([
+                *FUNCTION_ID_FIELDS,
+                "Average",
+                "percentile_Average_25",
+                "percentile_Average_75",
+            ])
+            for function_id in function_ids:
+                writer.writerow([*function_id, 200, 100, 300])
+
+    specs = load_real_workload_specs(tmp_path, manifest_path, 1)
+    workloads = generate_real_workloads(specs, seed=17)
+    expected_trace = generate_real_trace(
+        function_ids[0],
+        (1, 1),
+        seed=17,
+        data_dir=tmp_path,
+        minute_range=(4, 5),
+    )
+
+    assert len(specs) == len(workloads) == 4
+    assert workloads[0].scenario == "azure_steady"
+    assert workloads[0].trace_slice == "day=1;minute=4"
+    assert workloads[0].trace == expected_trace
 
 
 def test_run_case_reports_metrics_outcomes_and_writes_figure(tmp_path: Path) -> None:
@@ -89,6 +162,7 @@ def test_run_case_reports_metrics_outcomes_and_writes_figure(tmp_path: Path) -> 
         "target_tracking",
         "scheduled",
         "hybrid_histogram",
+        "oracle",
         *CANDIDATES,
     }
     for row in rows:
@@ -105,6 +179,10 @@ def test_run_case_reports_metrics_outcomes_and_writes_figure(tmp_path: Path) -> 
         assert all(
             f"{metric}_outcome" in candidate for metric in METRIC_OBJECTIVES
         )
+        assert "cold_start_gap_closed" in candidate
+        assert "p99_latency_gap_closed" in candidate
+        assert "cold_starts_avoided_per_extra_instance_second" in candidate
+        assert "cost_ratio_vs_fixed_5" in candidate
 
     csv_path = tmp_path / "benchmark.csv"
     figure_path = tmp_path / "outcomes.png"
@@ -115,3 +193,22 @@ def test_run_case_reports_metrics_outcomes_and_writes_figure(tmp_path: Path) -> 
         written = list(csv.DictReader(handle))
     assert len(written) == len(rows)
     assert figure_path.is_file() and figure_path.stat().st_size > 0
+
+    summary_path = tmp_path / "summary_v2.md"
+    cold_pareto_path = tmp_path / "pareto_cold.png"
+    p99_pareto_path = tmp_path / "pareto_p99.png"
+    summaries = generate_benchmark_v2_reports(
+        rows,
+        summary_path=summary_path,
+        cold_starts_path=cold_pareto_path,
+        p99_path=p99_pareto_path,
+    )
+
+    summary_text = summary_path.read_text(encoding="utf-8")
+    assert summaries
+    assert "paired 95% cluster bootstrap" in summary_text
+    assert "Δ cost (95% CI)" in summary_text
+    assert "Cost ratio" in summary_text
+    assert "no significant difference" in summary_text
+    assert cold_pareto_path.is_file() and cold_pareto_path.stat().st_size > 0
+    assert p99_pareto_path.is_file() and p99_pareto_path.stat().st_size > 0

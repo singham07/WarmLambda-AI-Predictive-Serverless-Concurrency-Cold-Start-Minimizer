@@ -107,6 +107,24 @@ at the selected idle-to-busy ratio (0.25, 0.5, or 1.0), and initialization
 seconds at weight 1. This is a relative model only and never represents
 provider prices or dollars.
 
+The runner also writes `results/summary_v2.md` and two Pareto figures. The
+headline gap-closed metric is
+`(no_warming - policy) / (no_warming - oracle)` and is computed per paired
+workload/seed for both cold-start counts and p99 latency. An equal no-warming
+and oracle value makes the denominator zero; that observation is marked
+undefined and omitted from that metric's confidence interval. The summary
+compares each WarmLambda candidate with each registered baseline, reports the
+candidate/baseline cost ratio (including Fixed-5), and reports cold starts
+avoided per extra total instance-second relative to no-warming. Its 95%
+intervals use at least 10,000 paired cluster-bootstrap resamples: synthetic
+runs are clustered by seed and real traces by function ID. Wins and losses are
+claimed only when the interval for the candidate-minus-baseline gap-closed
+difference excludes zero; otherwise the wording is “no significant
+difference.” The Pareto figures show mean cost against cold-start rate and
+p99 latency at the reference warm-cost weight, with cluster-bootstrap 95%
+error bars. These intervals describe variation among the sampled seeds or
+functions, not uncertainty in the simulator's assumptions.
+
 ## 3. Policy Assumptions and Capacity Quantiles
 
 The additional baselines are causal and use only completed traffic windows

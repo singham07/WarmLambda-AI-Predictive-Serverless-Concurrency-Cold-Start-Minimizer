@@ -207,7 +207,15 @@ Run the automated simulation benchmark scripts directly from the repository root
    ```
    Requires the Azure Functions Trace 2019 files under `data/azure/`; use
    `--synthetic-only` to run without them. Writes `results/benchmark_v2.csv`
-   and `results/benchmark_v2_outcomes.png`. The optional
+   and `results/benchmark_v2_outcomes.png`, plus
+   `results/summary_v2.md` and cost-versus-cold-start/p99 Pareto figures with
+   95% cluster-bootstrap intervals. The summary reports paired gap-closed
+   metrics, candidate-to-baseline cost ratios, and cold starts avoided per
+   extra instance-second. Defaults use five seeds and five selected functions
+   per real-trace stratum; `--seeds` and `--real-functions-per-stratum`
+   control those samples, and `--bootstrap-resamples` must be at least 10,000.
+   The outcome figure shows descriptive point estimates, not significance
+   tests; significance-qualified verdicts are in `summary_v2.md`. The optional
    `--cost-mode aws-like-assumed` uses an explicitly assumed idle-to-busy
    cost ratio and does not report real provider prices.
 

@@ -24,13 +24,21 @@ from backend.api.services import instantiate_policy
 from backend.warmlambda.core.config import SimConfig
 from backend.warmlambda.core.metrics import compute_burst_metrics, compute_metrics
 from backend.warmlambda.core.real_traces import (
+    DEFAULT_EXEC_SIGMA,
+    DEFAULT_MEAN_EXEC_S,
     DEFAULT_DATA_DIR,
     FunctionId,
+    discover_duration_files,
     discover_invocation_files,
-    generate_trace as generate_real_trace,
     iter_invocation_rows,
+    load_duration_stats,
 )
 from backend.warmlambda.core.simulator import SimResult, simulate
+from backend.warmlambda.core.stats import (
+    MIN_BOOTSTRAP_RESAMPLES,
+    cold_starts_avoided_per_extra_instance_second,
+    gap_closed,
+)
 from backend.warmlambda.core.traffic import SCENARIOS, Request, generate_trace
 
 
@@ -38,6 +46,9 @@ ROOT = Path(__file__).resolve().parents[1]
 RESULTS_DIR = ROOT / "results"
 DEFAULT_CSV = RESULTS_DIR / "benchmark_v2.csv"
 DEFAULT_FIGURE = RESULTS_DIR / "benchmark_v2_outcomes.png"
+DEFAULT_SUMMARY = RESULTS_DIR / "summary_v2.md"
+DEFAULT_PARETO_COLD_FIGURE = RESULTS_DIR / "benchmark_v2_pareto_cold_starts.png"
+DEFAULT_PARETO_P99_FIGURE = RESULTS_DIR / "benchmark_v2_pareto_p99.png"
 DEFAULT_MANIFEST = ROOT / "experiments" / "selected_functions.json"
 
 INIT_TIMES = (0.3, 1.0, 3.0, 5.0)
@@ -53,6 +64,7 @@ BASELINES = (
     "target_tracking",
     "scheduled",
     "hybrid_histogram",
+    "oracle",
 )
 CANDIDATES = ("wl_full", "wl_quantile_full")
 TIE_RELATIVE_TOLERANCE = 0.01
@@ -93,6 +105,18 @@ class BenchmarkWorkload:
     mean_exec_s: float
     function_id: str = ""
     trace_slice: str = ""
+
+
+@dataclass(frozen=True)
+class RealWorkloadSpec:
+    workload_id: str
+    stratum: str
+    function_id: FunctionId
+    day: int
+    minute: int
+    invocation_count: int
+    mean_exec_s: float
+    exec_sigma: float
 
 
 def build_sweep_cases() -> list[SweepCase]:
@@ -145,28 +169,12 @@ def _function_id_text(function_id: FunctionId) -> str:
     return "|".join(function_id)
 
 
-def _first_active_minute(
-    function_id: FunctionId,
+def load_real_workload_specs(
     data_dir: Path,
-) -> tuple[int, int]:
-    """Find a reproducible one-minute sample with recorded traffic."""
-    for day, path in sorted(discover_invocation_files(data_dir).items()):
-        for current_id, counts in iter_invocation_rows(path):
-            if current_id != function_id:
-                continue
-            active_minutes = np.flatnonzero(counts)
-            if len(active_minutes):
-                return day, int(active_minutes[0])
-    raise ValueError(f"Selected Azure function {function_id!r} has no invocations in the trace")
-
-
-def load_real_workloads(
-    data_dir: Path = DEFAULT_DATA_DIR,
-    manifest_path: Path = DEFAULT_MANIFEST,
-    functions_per_stratum: int = 1,
-    seed: int = 0,
-) -> list[BenchmarkWorkload]:
-    """Load selected real functions using their first active one-minute slice."""
+    manifest_path: Path,
+    functions_per_stratum: int,
+) -> list[RealWorkloadSpec]:
+    """Find selected functions' first active minute in a single dataset pass."""
     if functions_per_stratum < 1:
         raise ValueError("functions_per_stratum must be at least 1")
     if not manifest_path.is_file():
@@ -179,7 +187,7 @@ def load_real_workloads(
     if not isinstance(selected, dict):
         raise ValueError(f"{manifest_path} must contain a 'selected' object")
 
-    workloads: list[BenchmarkWorkload] = []
+    selected_strata: dict[FunctionId, list[str]] = {}
     for stratum in ("steady", "diurnal", "bursty_sparse", "high_volume"):
         entries = selected.get(stratum, [])
         if len(entries) < functions_per_stratum:
@@ -193,29 +201,105 @@ def load_real_workloads(
                 str(entry["HashApp"]),
                 str(entry["HashFunction"]),
             )
-            day, minute = _first_active_minute(function_id, data_dir)
-            trace = generate_real_trace(
-                function_id,
-                (day, day),
-                seed=seed,
-                data_dir=data_dir,
-                minute_range=(minute, minute + 1),
-            )
-            mean_exec_s = (
-                float(np.mean([request.exec_s for request in trace]))
-                if trace else 0.2
-            )
-            workloads.append(BenchmarkWorkload(
+            selected_strata.setdefault(function_id, []).append(stratum)
+
+    invocation_files = discover_invocation_files(data_dir)
+    remaining = set(selected_strata)
+    first_active: dict[FunctionId, tuple[int, int, int]] = {}
+    for day, path in sorted(invocation_files.items()):
+        if not remaining:
+            break
+        for function_id, counts in iter_invocation_rows(path, remaining):
+            active_minutes = np.flatnonzero(counts)
+            if len(active_minutes):
+                minute = int(active_minutes[0])
+                first_active[function_id] = (day, minute, int(counts[minute]))
+                remaining.remove(function_id)
+    if remaining:
+        raise ValueError(
+            "Selected Azure functions have no invocations in the trace: "
+            f"{sorted(remaining)[:3]}"
+        )
+
+    duration_files = discover_duration_files(data_dir)
+    duration_stats: dict[FunctionId, tuple[float, float]] = {}
+    for day in sorted({value[0] for value in first_active.values()}):
+        day_ids = {
+            function_id
+            for function_id, location in first_active.items()
+            if location[0] == day
+        }
+        duration_path = duration_files.get(day)
+        if duration_path is not None:
+            duration_stats.update(load_duration_stats(duration_path, day_ids))
+
+    specs: list[RealWorkloadSpec] = []
+    for function_id, strata in selected_strata.items():
+        day, minute, count = first_active[function_id]
+        mean_exec_s, exec_sigma = duration_stats.get(
+            function_id,
+            (DEFAULT_MEAN_EXEC_S, DEFAULT_EXEC_SIGMA),
+        )
+        for stratum in strata:
+            specs.append(RealWorkloadSpec(
                 workload_id=f"azure_{stratum}_{function_id[2][:8]}",
-                workload_type="real",
-                scenario=f"azure_{stratum}",
-                trace=trace,
-                duration_s=60.0,
+                stratum=stratum,
+                function_id=function_id,
+                day=day,
+                minute=minute,
+                invocation_count=count,
                 mean_exec_s=mean_exec_s,
-                function_id=_function_id_text(function_id),
-                trace_slice=f"day={day};minute={minute}",
+                exec_sigma=exec_sigma,
             ))
+    return specs
+
+
+def generate_real_workloads(
+    specs: list[RealWorkloadSpec],
+    seed: int,
+) -> list[BenchmarkWorkload]:
+    """Expand cached real-minute specifications with a reproducible seed."""
+    workloads: list[BenchmarkWorkload] = []
+    for spec in specs:
+        rng = np.random.default_rng(seed)
+        arrivals = rng.uniform(0.0, 60.0, size=spec.invocation_count)
+        mu = math.log(spec.mean_exec_s) - 0.5 * spec.exec_sigma**2
+        durations = rng.lognormal(mu, spec.exec_sigma, size=spec.invocation_count)
+        order = np.argsort(arrivals, kind="stable")
+        trace = [
+            Request(
+                id=index,
+                arrival_s=float(arrivals[position]),
+                exec_s=float(durations[position]),
+            )
+            for index, position in enumerate(order)
+        ]
+        workloads.append(BenchmarkWorkload(
+            workload_id=spec.workload_id,
+            workload_type="real",
+            scenario=f"azure_{spec.stratum}",
+            trace=trace,
+            duration_s=60.0,
+            mean_exec_s=float(np.mean(durations)) if len(durations) else spec.mean_exec_s,
+            function_id=_function_id_text(spec.function_id),
+            trace_slice=f"day={spec.day};minute={spec.minute}",
+        ))
     return workloads
+
+
+def load_real_workloads(
+    data_dir: Path = DEFAULT_DATA_DIR,
+    manifest_path: Path = DEFAULT_MANIFEST,
+    functions_per_stratum: int = 1,
+    seed: int = 0,
+) -> list[BenchmarkWorkload]:
+    """Load first-active-minute workloads from each selected stratum."""
+    specs = load_real_workload_specs(
+        data_dir,
+        manifest_path,
+        functions_per_stratum,
+    )
+    return generate_real_workloads(specs, seed)
 
 
 def load_synthetic_workloads(seed: int) -> list[BenchmarkWorkload]:
@@ -358,6 +442,67 @@ def run_case(
         records[policy_name] = {**common, "policy": policy_name, **metrics}
 
     baseline_records = [records[name] for name in BASELINES]
+    no_warming = records["no_warming"]
+    oracle = records["oracle"]
+    no_warming_instance_seconds = sum(
+        float(no_warming[key])
+        for key in (
+            "busy_instance_seconds",
+            "idle_warm_instance_seconds",
+            "init_instance_seconds",
+        )
+    )
+    for record in records.values():
+        record["total_instance_seconds"] = sum(
+            float(record[key])
+            for key in (
+                "busy_instance_seconds",
+                "idle_warm_instance_seconds",
+                "init_instance_seconds",
+            )
+        )
+        count_gap, count_status = gap_closed(
+            no_warming.get("cold_start_count"),
+            record.get("cold_start_count"),
+            oracle.get("cold_start_count"),
+        )
+        p99_gap, p99_status = gap_closed(
+            no_warming.get("p99_latency_s"),
+            record.get("p99_latency_s"),
+            oracle.get("p99_latency_s"),
+        )
+        record["cold_start_gap_closed"] = count_gap
+        record["cold_start_gap_closed_status"] = count_status or "ok"
+        record["p99_latency_gap_closed"] = p99_gap
+        record["p99_latency_gap_closed_status"] = p99_status or "ok"
+        efficiency, efficiency_status = cold_starts_avoided_per_extra_instance_second(
+            no_warming.get("cold_start_count"),
+            record.get("cold_start_count"),
+            no_warming_instance_seconds,
+            record["total_instance_seconds"],
+        )
+        record["cold_starts_avoided_per_extra_instance_second"] = efficiency
+        record["cold_starts_per_extra_instance_second_status"] = (
+            efficiency_status or "ok"
+        )
+        for baseline in BASELINES:
+            baseline_cost = records[baseline].get("total_cost")
+            policy_cost = record.get("total_cost")
+            if (
+                _finite_number(policy_cost)
+                and _finite_number(baseline_cost)
+                and float(baseline_cost) != 0.0
+            ):
+                record[f"cost_ratio_vs_{baseline}"] = (
+                    float(policy_cost) / float(baseline_cost)
+                )
+                record[f"cost_ratio_vs_{baseline}_status"] = "ok"
+            else:
+                record[f"cost_ratio_vs_{baseline}"] = None
+                record[f"cost_ratio_vs_{baseline}_status"] = (
+                    "undefined: baseline cost is zero or unavailable"
+                )
+
     for policy_name in CANDIDATES:
         if policy_name not in records:
             continue
@@ -486,7 +631,8 @@ def write_outcome_figure(rows: list[dict[str, Any]], output_path: Path) -> None:
         )
     figure.colorbar(image, ax=sweep_axis, label="(wins - losses) / comparisons")
     figure.suptitle(
-        "WarmLambda vs best of No-Warming, Fixed-5, Reactive "
+        "WarmLambda vs best registered baseline, including Oracle "
+        "(descriptive point outcomes; not significance tests)\n"
         f"(1% relative tie band; lower is better except utilization)\n"
         f"Cost mode: {candidates[0]['cost_mode']}",
         fontsize=12,
@@ -519,8 +665,8 @@ def main() -> int:
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--synthetic-only", action="store_true")
-    parser.add_argument("--real-functions-per-stratum", type=int, default=1)
-    parser.add_argument("--seeds", nargs="+", type=int, default=[0])
+    parser.add_argument("--real-functions-per-stratum", type=int, default=5)
+    parser.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2, 3, 4])
     parser.add_argument(
         "--cost-mode",
         choices=("dimensionless", "aws-like-assumed"),
@@ -529,42 +675,75 @@ def main() -> int:
     parser.add_argument("--slo-s", type=float, default=0.5)
     parser.add_argument("--output", type=Path, default=DEFAULT_CSV)
     parser.add_argument("--figure", type=Path, default=DEFAULT_FIGURE)
+    parser.add_argument("--summary", type=Path, default=DEFAULT_SUMMARY)
+    parser.add_argument(
+        "--pareto-cold-start-figure",
+        type=Path,
+        default=DEFAULT_PARETO_COLD_FIGURE,
+    )
+    parser.add_argument(
+        "--pareto-p99-figure",
+        type=Path,
+        default=DEFAULT_PARETO_P99_FIGURE,
+    )
+    parser.add_argument(
+        "--bootstrap-resamples",
+        type=int,
+        default=MIN_BOOTSTRAP_RESAMPLES,
+    )
+    parser.add_argument("--bootstrap-seed", type=int, default=0)
     args = parser.parse_args()
     if not math.isfinite(args.slo_s) or args.slo_s <= 0:
         parser.error("--slo-s must be finite and greater than zero")
+    if args.bootstrap_resamples < MIN_BOOTSTRAP_RESAMPLES:
+        parser.error(
+            f"--bootstrap-resamples must be at least {MIN_BOOTSTRAP_RESAMPLES}"
+        )
+    if len(set(args.seeds)) != len(args.seeds):
+        parser.error("--seeds must not contain duplicates")
 
-    try:
-        if not args.synthetic_only:
-            discover_invocation_files(args.data_dir)
+    real_specs: list[RealWorkloadSpec] = []
+    if not args.synthetic_only:
+        try:
             if not args.manifest.is_file():
                 raise FileNotFoundError(
                     f"Selected-function manifest not found at {args.manifest}; "
                     "run python -m experiments.select_functions after installing the dataset."
                 )
-    except FileNotFoundError as error:
-        print(error, file=sys.stderr)
-        return 2
+            real_specs = load_real_workload_specs(
+                args.data_dir,
+                args.manifest,
+                args.real_functions_per_stratum,
+            )
+        except FileNotFoundError as error:
+            print(error, file=sys.stderr)
+            return 2
 
     cases = build_sweep_cases()
     rows: list[dict[str, Any]] = []
     for seed in args.seeds:
         workloads = load_synthetic_workloads(seed)
-        if not args.synthetic_only:
-            try:
-                workloads.extend(load_real_workloads(
-                    args.data_dir,
-                    args.manifest,
-                    args.real_functions_per_stratum,
-                    seed=seed,
-                ))
-            except FileNotFoundError as error:
-                print(error, file=sys.stderr)
-                return 2
+        workloads.extend(generate_real_workloads(real_specs, seed))
         rows.extend(run_benchmark(workloads, cases, seed, args.cost_mode, args.slo_s))
     write_csv(rows, args.output)
     write_outcome_figure(rows, args.figure)
+    from experiments.summarize_benchmark_v2 import generate_benchmark_v2_reports
+
+    generate_benchmark_v2_reports(
+        rows,
+        summary_path=args.summary,
+        cold_starts_path=args.pareto_cold_start_figure,
+        p99_path=args.pareto_p99_figure,
+        n_resamples=args.bootstrap_resamples,
+        bootstrap_seed=args.bootstrap_seed,
+    )
     print(f"Wrote {len(rows)} rows to {args.output}")
     print(f"Wrote win/tie/loss figure to {args.figure}")
+    print(f"Wrote statistical summary to {args.summary}")
+    print(
+        "Wrote Pareto figures to "
+        f"{args.pareto_cold_start_figure} and {args.pareto_p99_figure}"
+    )
     return 0
 
 

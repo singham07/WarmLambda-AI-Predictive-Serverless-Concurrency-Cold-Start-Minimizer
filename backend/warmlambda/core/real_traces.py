@@ -33,8 +33,8 @@ INVOCATION_COLUMNS = (*FUNCTION_ID_FIELDS, "Trigger", *MINUTE_COLUMNS)
 DURATION_COLUMNS = (*FUNCTION_ID_FIELDS, "Average")
 _INVOCATION_FILE = re.compile(r"^invocations_per_function_md\.anon\.d(\d{2})\.csv$")
 _DURATION_FILE = re.compile(r"^function_durations_percentiles\.anon\.d(\d{2})\.csv$")
-_DEFAULT_MEAN_EXEC_S = 0.2
-_DEFAULT_EXEC_SIGMA = 0.5
+DEFAULT_MEAN_EXEC_S = 0.2
+DEFAULT_EXEC_SIGMA = 0.5
 
 FunctionId = tuple[str, str, str]
 
@@ -63,7 +63,8 @@ def discover_invocation_files(data_dir: Path = DEFAULT_DATA_DIR) -> dict[int, Pa
     return files
 
 
-def _discover_duration_files(data_dir: Path) -> dict[int, Path]:
+def discover_duration_files(data_dir: Path = DEFAULT_DATA_DIR) -> dict[int, Path]:
+    """Find execution-duration CSVs below *data_dir*, keyed by dataset day."""
     files: dict[int, Path] = {}
     if data_dir.exists():
         for path in data_dir.rglob("function_durations_percentiles.anon.d*.csv"):
@@ -129,23 +130,11 @@ def _read_function_counts(path: Path, function_id: FunctionId) -> np.ndarray | N
     return matches[0] if matches else None
 
 
-def _read_duration(path: Path, function_id: FunctionId) -> tuple[float, float] | None:
-    """Return duration mean and lognormal sigma in seconds, if available."""
-    if not path.exists():
-        return None
-    with path.open(newline="", encoding="utf-8-sig") as handle:
-        reader = csv.DictReader(handle)
-        _validate_header(reader, DURATION_COLUMNS, path)
-        matches = [
-            row for row_number, row in enumerate(reader, start=2)
-            if _parse_function_id(row, path, row_number) == function_id
-        ]
-    if not matches:
-        return None
-    if len(matches) > 1:
-        raise ValueError(f"{path} contains duplicate duration rows for {function_id!r}")
-
-    row = matches[0]
+def _duration_stats_from_row(
+    row: dict[str, str | None],
+    path: Path,
+    function_id: FunctionId,
+) -> tuple[float, float] | None:
     try:
         mean_ms = float(row["Average"] or "")
     except ValueError as error:
@@ -153,7 +142,7 @@ def _read_duration(path: Path, function_id: FunctionId) -> tuple[float, float] |
     if not math.isfinite(mean_ms) or mean_ms <= 0:
         return None
 
-    sigma = _DEFAULT_EXEC_SIGMA
+    sigma = DEFAULT_EXEC_SIGMA
     try:
         p25 = float(row["percentile_Average_25"] or "")
         p75 = float(row["percentile_Average_75"] or "")
@@ -162,8 +151,40 @@ def _read_duration(path: Path, function_id: FunctionId) -> tuple[float, float] |
     except (KeyError, ValueError):
         pass
     if not math.isfinite(sigma) or sigma <= 0:
-        sigma = _DEFAULT_EXEC_SIGMA
+        sigma = DEFAULT_EXEC_SIGMA
     return mean_ms / 1000.0, sigma
+
+
+def load_duration_stats(
+    path: Path,
+    function_ids: set[FunctionId],
+) -> dict[FunctionId, tuple[float, float]]:
+    """Load duration statistics for selected IDs in one pass through a day file."""
+    if not path.exists():
+        return {}
+    if not function_ids:
+        return {}
+    with path.open(newline="", encoding="utf-8-sig") as handle:
+        reader = csv.DictReader(handle)
+        _validate_header(reader, DURATION_COLUMNS, path)
+        selected_stats: dict[FunctionId, tuple[float, float]] = {}
+        seen: set[FunctionId] = set()
+        for row_number, row in enumerate(reader, start=2):
+            function_id = _parse_function_id(row, path, row_number)
+            if function_id not in function_ids:
+                continue
+            if function_id in seen:
+                raise ValueError(f"{path} contains duplicate duration rows for {function_id!r}")
+            seen.add(function_id)
+            stats = _duration_stats_from_row(row, path, function_id)
+            if stats is not None:
+                selected_stats[function_id] = stats
+    return selected_stats
+
+
+def _read_duration(path: Path, function_id: FunctionId) -> tuple[float, float] | None:
+    """Return duration mean and lognormal sigma in seconds, if available."""
+    return load_duration_stats(path, {function_id}).get(function_id)
 
 
 def generate_trace(
@@ -171,8 +192,8 @@ def generate_trace(
     day_range: tuple[int, int],
     seed: int,
     data_dir: Path = DEFAULT_DATA_DIR,
-    fallback_mean_exec_s: float = _DEFAULT_MEAN_EXEC_S,
-    fallback_exec_sigma: float = _DEFAULT_EXEC_SIGMA,
+    fallback_mean_exec_s: float = DEFAULT_MEAN_EXEC_S,
+    fallback_exec_sigma: float = DEFAULT_EXEC_SIGMA,
     minute_range: tuple[int, int] = (0, 1440),
 ) -> list[Request]:
     """Generate a simulator-compatible trace for one function over inclusive days.
@@ -211,7 +232,7 @@ def generate_trace(
             raise ValueError(f"{name} must be finite and > 0")
 
     invocation_files = discover_invocation_files(data_dir)
-    duration_files = _discover_duration_files(data_dir)
+    duration_files = discover_duration_files(data_dir)
     start_day, end_day = day_range
     missing_days = [day for day in range(start_day, end_day + 1) if day not in invocation_files]
     if missing_days:
