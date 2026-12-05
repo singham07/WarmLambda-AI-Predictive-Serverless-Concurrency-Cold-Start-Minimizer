@@ -1,7 +1,27 @@
 :root {
   color-scheme: dark;
-  --bg: #0d1217; --header: #0a0e12; --surface: #141b22; --surface-2: #1a232c; --surface-3: #212c37;
-  --line: #26323d; --line-strong: #364553; --text: #e6ebf0; --muted: #93a1ae; --dim: #6a7885;
-  --amber: #f0a23b; --cyan: #4cb5d6; --blue: #2f78c2; --green: #5cbf85; --red: #e5645f;
-  --sans: "IBM Plex Sans", sans-serif; --mono: "IBM Plex Mono", monospace;
+  --bg: #0b1015;
+  --header: #080c10;
+  --surface: #121920;
+  --surface-2: #18212b;
+  --surface-3: #1f2a36;
+  --line: #23303d;
+  --line-strong: #324252;
+  --text: #e8edf2;
+  --muted: #96a4b3;
+  --dim: #687786;
+  --amber: #f0a23b;
+  --amber-soft: #2e2212;
+  --amber-border: #6e4e1d;
+  --cyan: #4cb5d6;
+  --blue: #3b82c4;
+  --green: #5cbf85;
+  --green-soft: #142b1d;
+  --red: #e5645f;
+  --red-soft: #361918;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
