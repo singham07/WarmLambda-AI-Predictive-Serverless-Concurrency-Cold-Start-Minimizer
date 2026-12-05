@@ -69,8 +69,10 @@ ALLOWED_ORIGINS="https://dashboard.example.com" uvicorn backend.api.main:app --h
 | `GET` | `/policies` | Available capacity policies and parameters |
 | `POST` | `/run` | Run one scenario and policy |
 | `POST` | `/compare` | Compare policies using the same generated request trace |
+| `POST` | `/api/real-trace/run` | Compare policies against a local Azure trace function |
 | `POST` | `/plan/export` | Export a policy capacity plan as CSV |
 | `GET` | `/results/summary` | Aggregate committed benchmark results by scenario and policy |
+| `GET` | `/api/benchmark/summary` | Paired benchmark-v2 estimates and bootstrap confidence intervals |
 
 Interactive request and response schemas are available at `/docs`.
 

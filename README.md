@@ -42,12 +42,12 @@ flowchart LR
 
 ### Prerequisites
 - Python 3.10+
-- Node.js 18+ and npm
+- Node.js 20.19+ or 22.12+ and npm
 
 ### 1. Clone the Repository
 ```bash
-git clone https://github.com/your-username/warmlambda.git
-cd warmlambda
+git clone https://github.com/singham07/WarmLambda-AI-Predictive-Serverless-Concurrency-Cold-Start-Minimizer.git
+cd WarmLambda-AI-Predictive-Serverless-Concurrency-Cold-Start-Minimizer
 ```
 
 ### 2. Set Up Python Environment
@@ -86,6 +86,7 @@ uvicorn backend.api.main:app --host 127.0.0.1 --port 8000 --reload
 The API will be accessible at `http://localhost:8000`.
 - Interactive Swagger docs: [http://localhost:8000/docs](http://localhost:8000/docs)
 - Alternative ReDoc docs: [http://localhost:8000/redoc](http://localhost:8000/redoc)
+- Health and readiness checks: [http://localhost:8000/health](http://localhost:8000/health)
 
 ### 2. Run the Frontend Dashboard
 In a separate terminal window:
@@ -248,6 +249,26 @@ coverage, and per-run assumptions. All outputs are labeled **SIMULATED**.
 
 ---
 
+## API Overview
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/health` | Runtime readiness checks and simulation disclaimer |
+| `GET` | `/scenarios` | Available synthetic traffic scenarios |
+| `GET` | `/policies` | Available warm-capacity policies and parameters |
+| `POST` | `/run` | Run one scenario and policy |
+| `POST` | `/compare` | Compare policies on the same generated trace |
+| `POST` | `/api/real-trace/run` | Compare policies against a local Azure trace function |
+| `POST` | `/plan/export` | Export a capacity plan as CSV |
+| `GET` | `/results/summary` | Aggregate committed benchmark results |
+| `GET` | `/api/benchmark/summary` | Paired benchmark-v2 confidence intervals |
+
+The dashboard is also served from the API's `/static` assets when a production
+frontend build is present under `backend/api/static/`. Interactive schemas are
+available at `/docs`.
+
+---
+
 ## Running Tests
 
 Run the complete test suite with:
@@ -256,7 +277,8 @@ Run the complete test suite with:
 python -m pytest
 ```
 
-The verified test count is recorded in [docs/VALIDATION.md](docs/VALIDATION.md).
+The verified test suite contains 271 test cases. Current validation details
+are recorded in [docs/VALIDATION.md](docs/VALIDATION.md).
 
 The test suite validates:
 - Hand-computed latency calculations for cold starts and warm instance reuse.
@@ -300,6 +322,7 @@ warmlambda/
 │   ├── run_all.py             # Deterministic end-to-end results reproduction
 │   ├── preview_traffic.py     # Traffic scenario generation and plotting
 │   ├── run_baselines.py       # Baseline policy benchmarking
+│   ├── run_benchmark_v2.py    # Sensitivity sweep and paired bootstrap comparisons
 │   ├── run_forecast_policy.py # WarmLambda policy parameter sweep
 │   ├── run_realistic.py       # Scale-to-zero policy comparison
 │   └── train_forecasters.py   # Backward-compatible model training command
@@ -315,16 +338,4 @@ warmlambda/
 ├── pytest.ini                 # Pytest configuration
 ├── requirements.txt           # Python dependency specifications
 └── README.md                  # Project overview and instructions
-## Testing
-
-
 ```
-<<<<<<< HEAD
-
-ML workflow commands remain available through `python -m experiments.train_forecasters`,
-`python -m experiments.eval_forecasters`, and `python -m experiments.select_functions`.
-Their implementations and generated model files live under `models/`.
-=======
-Thanks for reviewing my Project !!!!!!
-Thank You!
->>>>>>> fd2a0b92c39bb735439929c6cf90d285cafe34ef
